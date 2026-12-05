@@ -28,6 +28,7 @@
 | 要素 | `header.app-header` |
 | 表示内容 | 「パド帳票管理」 |
 | 機能 | クリックで `window.scrollTo(0, 0)` |
+| 右端のリンク | 「使い方」（`#header-manual-link`）。`/manual.html` を `target="_blank" rel="noopener"` で開く。ヘッダーの高さを変えないよう下端に寄せ、右上のバージョン情報表示と重ならない |
 
 ### 1.4 更新バナー
 
@@ -444,6 +445,16 @@
 | UI | トグルスイッチ |
 | 保存先 | `hiddenDocTypes` として IndexedDB に保存 |
 | 効果 | 非表示に設定した帳票種別のタブが帳票一覧に表示されなくなる |
+
+### 7.5 アプリ情報セクション
+
+| 項目 | 仕様 |
+|------|------|
+| バージョン | `#app-version` に `APP_INFO.version` を表示 |
+| ビルド日時 | `#app-build-time` に `APP_INFO.buildTime` を表示 |
+| 表示の時期 | 起動時の `initVersionInfo()` で入れる（設定タブを開く前から表示済み） |
+| 「更新を確認」ボタン | `#check-update-btn`。Service Worker の更新を確認する |
+| 「ユーザーマニュアル」ボタン | `#settings-manual-link`。`/manual.html` を別タブで開く |
 
 ---
 

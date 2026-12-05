@@ -301,12 +301,6 @@ async function loadSettings() {
     // お知らせ設定
     const notifyEnabled = await getSetting('notification_enabled');
     document.getElementById('setting-notify-enabled').checked = notifyEnabled !== false;
-
-    // アプリ情報
-    if (window.APP_INFO) {
-        document.getElementById('app-version').textContent = APP_INFO.version;
-        document.getElementById('app-build-time').textContent = APP_INFO.buildTime;
-    }
 }
 
 function renderNumberFormatSettings() {
@@ -2405,10 +2399,11 @@ function initVersionInfo() {
         infoDisplay.textContent = `Build: ${info.buildTime || '---'}`;
     }
 
-    const versionDetail = document.getElementById('app-version-info');
-    if (versionDetail) {
-        versionDetail.textContent = `Build: ${info.buildTime || '---'}`;
-    }
+    // 設定タブ「アプリ情報」のバージョン・ビルド日時（設定タブを開く前から入れておく）
+    const versionEl = document.getElementById('app-version');
+    if (versionEl) versionEl.textContent = info.version || '-';
+    const buildTimeEl = document.getElementById('app-build-time');
+    if (buildTimeEl) buildTimeEl.textContent = info.buildTime || '-';
 }
 
 // ============================================================

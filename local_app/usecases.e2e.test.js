@@ -1,7 +1,7 @@
 /**
  * usecases.e2e.test.js - Pado ユースケース E2E テスト
  *
- * UC1〜UC8 を状態引き継ぎで逐次実行
+ * UC1〜UC9 を状態引き継ぎで逐次実行
  * 既存の e2e.test.js とは完全分離
  *
  * 実行: docker compose run --rm pado-test npm run test:usecases
@@ -1368,6 +1368,76 @@ describe('Usecase E2E Test: Pado App', () => {
         await waitForUI();
         const docCards = await page.$$('.doc-card');
         expect(docCards.length).toBeGreaterThanOrEqual(1);
+    });
+
+    // ================================================================
+    // UC9: ユーザーマニュアルへの導線・アプリ情報
+    // ================================================================
+    const getLink = (selector) => page.$eval(selector, el => ({
+        href: el.getAttribute('href'),
+        target: el.getAttribute('target'),
+        rel: el.getAttribute('rel') || '',
+        text: el.textContent.trim(),
+        visible: !!(el.offsetWidth || el.offsetHeight)
+    }));
+
+    test('UC9-01: ヘッダーに「使い方」リンク（どのタブでも見え、Build 表示と重ならない）', async () => {
+        for (const tab of ['documents', 'partners', 'items', 'settings']) {
+            await switchMainTab(tab);
+            await waitForUI();
+            const link = await getLink('#header-manual-link');
+            expect(link.visible).toBe(true);
+            expect(link.href).toBe('/manual.html');
+            expect(link.target).toBe('_blank');
+            expect(link.rel).toContain('noopener');
+            expect(link.text).toContain('使い方');
+
+            const overlap = await page.evaluate(() => {
+                const a = document.getElementById('header-manual-link').getBoundingClientRect();
+                const b = document.getElementById('app-info-display').getBoundingClientRect();
+                return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+            });
+            expect(overlap).toBe(false);
+        }
+    });
+
+    test('UC9-02: 設定のアプリ情報に「ユーザーマニュアル」ボタン', async () => {
+        await switchMainTab('settings');
+        await waitForUI();
+        const link = await getLink('#settings-manual-link');
+        expect(link.visible).toBe(true);
+        expect(link.href).toBe('/manual.html');
+        expect(link.target).toBe('_blank');
+        expect(link.rel).toContain('noopener');
+        expect(link.text).toContain('ユーザーマニュアル');
+    });
+
+    test('UC9-03: リンク先のマニュアルが開ける', async () => {
+        const result = await page.evaluate(async () => {
+            const res = await fetch('/manual.html', { cache: 'no-store' });
+            const text = await res.text();
+            return { status: res.status, hasTitle: text.includes('ユーザーマニュアル') };
+        });
+        expect(result.status).toBe(200);
+        expect(result.hasTitle).toBe(true);
+    });
+
+    test('UC9-04: 設定のアプリ情報にバージョンとビルド日時が出る（起動直後から）', async () => {
+        // 設定タブを開く前（起動直後）に値が入っていること
+        await waitForApp();
+        const expected = await page.evaluate(() => window.APP_INFO);
+        const before = await page.evaluate(() => ({
+            version: document.getElementById('app-version').textContent.trim(),
+            buildTime: document.getElementById('app-build-time').textContent.trim()
+        }));
+        expect(before.version).toBe(expected.version);
+        expect(before.buildTime).toBe(expected.buildTime);
+
+        await switchMainTab('settings');
+        await waitForUI();
+        const text = await page.$eval('#app-info-section', el => el.innerText);
+        expect(text).toContain(`バージョン: ${expected.version}`);
+        expect(text).toContain(`ビルド日時: ${expected.buildTime}`);
     });
 
     // ================================================================
