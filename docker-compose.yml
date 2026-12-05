@@ -32,6 +32,8 @@ services:
       context: .
       dockerfile: Dockerfile.test
     shm_size: '1gb'
+    environment:
+      - E2E_APP_HOST=${E2E_APP_HOST:-pado-app}
     networks:
       - pado_net
     volumes:
@@ -45,3 +47,7 @@ services:
 networks:
   pado_net:
     driver: bridge
+    ipam:
+      config:
+        # 他の環境と衝突するときは PADO_SUBNET で変える
+        - subnet: "${PADO_SUBNET:-172.39.15.0/24}"

@@ -13,12 +13,14 @@ RUN apk add --no-cache \
 
 # Tell Puppeteer to skip installing Chrome. We'll be using the installed package.
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true \
+    PUPPETEER_SKIP_DOWNLOAD=true \
     PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
 
 WORKDIR /app
 
-COPY package.json ./
-RUN npm install
+# lock どおりの版を入れる（npm install だとビルドのたびに依存の版が動く）
+COPY package.json package-lock.json ./
+RUN npm ci
 
 COPY local_app/ ./local_app/
 COPY tools/ ./tools/
