@@ -147,6 +147,22 @@ describe('E2E Test: Pado App', () => {
     //   - page.click() がイベントハンドラを発火しない → page.evaluate で JS click() を使う
     //   - waitForFunction のデフォルトポーリング(raf) が動作しない → polling: 100 を指定
 
+    // 一覧（取引先カード・品目の行・帳票カード）や番号形式の欄など、描き直される場所のボタンを押す。
+    // アプリはタブ切替・検索欄の入力・保存のたびに一覧を innerHTML で描き直す。先に page.$ で
+    // ボタンを取っておくと、押すまでの間に描き直しが入ったとき文書から外れたボタンを押すことになり、
+    // document の委譲まで届かず何も起きない（E2E-PTR-007 がまれに落ちた原因）。
+    // 探すのと押すのを1回の evaluate で行えば、その間に描き直しは割り込まない
+    const clickInList = async (selector, { last = false } = {}) => {
+        const found = await page.evaluate((s, useLast) => {
+            const all = document.querySelectorAll(s);
+            const el = useLast ? all[all.length - 1] : all[0];
+            if (!el) return false;
+            el.click();
+            return true;
+        }, selector, last);
+        if (!found) throw new Error(`押すボタンが見つかりません: ${selector}`);
+    };
+
     // タブ/サブタブ切替完了待ち
     const clickTab = async (selector) => {
         await page.evaluate(s => document.querySelector(s)?.click(), selector);
@@ -469,9 +485,7 @@ describe('E2E Test: Pado App', () => {
         await page.evaluate(() => { window._printCalled = false; window.print = () => { window._printCalled = true; }; });
 
         // 印刷ボタンをクリック
-        const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
-        expect(printBtn).not.toBeNull();
-        await printBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="印刷"]');
         await waitForPrint();
 
         const printed = await page.evaluate(() => window._printCalled);
@@ -622,7 +636,7 @@ describe('E2E Test: Pado App', () => {
         const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
         expect(printBtn).not.toBeNull();
         if (printBtn) {
-            await printBtn.evaluate(el => el.click());
+            await clickInList('.doc-card-actions button[title="印刷"]');
             await waitForPrint();
 
             const printHtml = await page.$eval('#print-area', el => el.innerHTML);
@@ -830,7 +844,7 @@ describe('E2E Test: Pado App', () => {
         const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
         expect(printBtn).not.toBeNull();
         if (printBtn) {
-            await printBtn.evaluate(el => el.click());
+            await clickInList('.doc-card-actions button[title="印刷"]');
             await waitForPrint();
 
             const printHtml = await page.$eval('#print-area', el => el.innerHTML);
@@ -926,9 +940,7 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-tab="partners"]');
 
         // 編集ボタンをクリック
-        const editBtn = await page.$('.partner-card-actions .btn-outline-primary');
-        expect(editBtn).not.toBeNull();
-        await editBtn.evaluate(el => el.click());
+        await clickInList('.partner-card-actions .btn-outline-primary');
         await page.waitForFunction(() => {
             const o = document.querySelector('#partner-form-overlay');
             return o && o.style.display !== 'none';
@@ -1015,9 +1027,7 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-tab="partners"]');
 
         // 詳細ボタンをクリック
-        const detailBtn = await page.$('.partner-card-actions .btn-secondary');
-        expect(detailBtn).not.toBeNull();
-        await detailBtn.evaluate(el => el.click());
+        await clickInList('.partner-card-actions .btn-secondary');
         await page.waitForFunction(() => {
             const o = document.querySelector('#partner-detail-overlay');
             return o && o.style.display !== 'none';
@@ -1043,8 +1053,7 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-tab="partners"]');
 
         // 詳細ボタンをクリック
-        const detailBtn = await page.$('.partner-card-actions .btn-secondary');
-        await detailBtn.evaluate(el => el.click());
+        await clickInList('.partner-card-actions .btn-secondary');
         await page.waitForFunction(() => {
             const o = document.querySelector('#partner-detail-overlay');
             return o && o.style.display !== 'none';
@@ -1270,9 +1279,7 @@ describe('E2E Test: Pado App', () => {
 
         // 帳票で使用されていない取引先の削除ボタンをクリック
         // 最後のカードの削除ボタンを使用（自動採番テストBは帳票未使用のはず）
-        const deleteButtons = await page.$$('.partner-card-actions .btn-danger');
-        const lastDeleteBtn = deleteButtons[deleteButtons.length - 1];
-        await lastDeleteBtn.evaluate(el => el.click());
+        await clickInList('.partner-card-actions .btn-danger', { last: true });
         await waitForConfirmDialog();
 
         // 確認ダイアログでOK
@@ -1320,9 +1327,7 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-tab="items"]');
 
         // 編集ボタンをクリック
-        const editBtn = await page.$('#item-table-body .btn-outline-primary');
-        expect(editBtn).not.toBeNull();
-        await editBtn.evaluate(el => el.click());
+        await clickInList('#item-table-body .btn-outline-primary');
         await page.waitForFunction(() => {
             const o = document.querySelector('#item-form-overlay');
             return o && o.style.display !== 'none';
@@ -1352,9 +1357,7 @@ describe('E2E Test: Pado App', () => {
         expect(beforeCount).toBeGreaterThan(0);
 
         // 最後の品目の削除ボタンをクリック
-        const deleteButtons = await page.$$('#item-table-body .btn-danger');
-        const lastDeleteBtn = deleteButtons[deleteButtons.length - 1];
-        await lastDeleteBtn.evaluate(el => el.click());
+        await clickInList('#item-table-body .btn-danger', { last: true });
         await waitForConfirmDialog();
 
         // 確認ダイアログでOK
@@ -1372,9 +1375,7 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-tab="items"]');
 
         // 詳細ボタンをクリック
-        const detailBtn = await page.$('#item-table-body .btn-secondary');
-        expect(detailBtn).not.toBeNull();
-        await detailBtn.evaluate(el => el.click());
+        await clickInList('#item-table-body .btn-secondary');
         await page.waitForFunction(() => {
             const o = document.querySelector('#item-detail-overlay');
             return o && o.style.display !== 'none';
@@ -1396,8 +1397,7 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-tab="items"]');
 
         // 詳細ボタンをクリック
-        const detailBtn = await page.$('#item-table-body .btn-secondary');
-        await detailBtn.evaluate(el => el.click());
+        await clickInList('#item-table-body .btn-secondary');
         await page.waitForFunction(() => {
             const o = document.querySelector('#item-detail-overlay');
             return o && o.style.display !== 'none';
@@ -1659,9 +1659,7 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-doc-type="invoice"]');
 
         // 編集ボタンをクリック
-        const editBtn = await page.$('.doc-card-actions button[title="編集"]');
-        expect(editBtn).not.toBeNull();
-        await editBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="編集"]');
         await page.waitForFunction(() => {
             const o = document.querySelector('#doc-editor-overlay');
             return o && o.style.display !== 'none';
@@ -1680,8 +1678,7 @@ describe('E2E Test: Pado App', () => {
         }, { timeout: 10000, polling: 100 });
 
         // 再度編集画面を開いて変更が反映されていることを確認
-        const editBtnAfter = await page.$('.doc-card-actions button[title="編集"]');
-        await editBtnAfter.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="編集"]');
         await page.waitForFunction(() => {
             const o = document.querySelector('#doc-editor-overlay');
             return o && o.style.display !== 'none';
@@ -1706,8 +1703,7 @@ describe('E2E Test: Pado App', () => {
         expect(beforeCount).toBeGreaterThan(0);
 
         // 削除ボタンをクリック
-        const deleteBtn = await page.$('.doc-card-actions .btn-danger');
-        await deleteBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions .btn-danger');
         await waitForConfirmDialog();
 
         // 確認ダイアログでOK
@@ -1760,8 +1756,7 @@ describe('E2E Test: Pado App', () => {
         expect(docCards.length).toBeGreaterThan(0);
 
         // 編集ボタンをクリック
-        const editBtn = await page.$('.doc-card-actions button[title="編集"]');
-        await editBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="編集"]');
         await page.waitForFunction(() => {
             const o = document.querySelector('#doc-editor-overlay');
             return o && o.style.display !== 'none';
@@ -1780,8 +1775,7 @@ describe('E2E Test: Pado App', () => {
         expect(statusText).toContain('発行済');
 
         // ステータスを元に戻す
-        const editBtn2 = await page.$('.doc-card-actions button[title="編集"]');
-        await editBtn2.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="編集"]');
         await page.waitForFunction(() => {
             const o = document.querySelector('#doc-editor-overlay');
             return o && o.style.display !== 'none';
@@ -2007,7 +2001,7 @@ describe('E2E Test: Pado App', () => {
         const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
         expect(printBtn).not.toBeNull();
         if (printBtn) {
-            await printBtn.evaluate(el => el.click());
+            await clickInList('.doc-card-actions button[title="印刷"]');
             await waitForPrint();
             const printHtml = await page.$eval('#print-area', el => el.innerHTML);
             expect(printHtml).toContain('テスト商店');
@@ -2078,20 +2072,20 @@ describe('E2E Test: Pado App', () => {
     test('E2E-SET-007: 帳票番号の年度トグルをOFFにできる', async () => {
         await clickTab('[data-tab="settings"]');
 
-        const yearCheckbox = await page.$('input[data-type="invoice"][data-field="includeYear"]');
-        expect(yearCheckbox).not.toBeNull();
-        const originalChecked = await page.evaluate(el => el.checked, yearCheckbox);
+        // 番号形式の欄も loadSettings が描き直すので、押すたびに探し直す
+        const yearSelector = 'input[data-type="invoice"][data-field="includeYear"]';
+        const originalChecked = await page.$eval(yearSelector, el => el.checked);
 
         // トグルOFF
         if (originalChecked) {
-            await yearCheckbox.evaluate(el => el.click());
+            await clickInList(yearSelector);
         }
         await page.click('#btn-save-number-format');
         await waitForUI();
 
         // 元に戻す
         if (originalChecked) {
-            await yearCheckbox.evaluate(el => el.click());
+            await clickInList(yearSelector);
             await page.click('#btn-save-number-format');
             await waitForUI();
         }
@@ -2213,14 +2207,11 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-doc-type="estimate"]');
 
         // 変換ボタンをクリック
-        const convertBtn = await page.$('.doc-card-actions button[title="変換"]');
-        expect(convertBtn).not.toBeNull();
-
         // prompt ダイアログで「1」(請求書)を入力
         page._dialogQueue.push(async dialog => {
             await dialog.accept('1');
         });
-        await convertBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="変換"]');
         await waitOverlayOpen('#doc-editor-overlay');
 
         // 請求書エディタが開いている
@@ -2257,14 +2248,11 @@ describe('E2E Test: Pado App', () => {
         expect(docCards.length).toBeGreaterThan(0);
 
         // 変換ボタンをクリック
-        const convertBtn = await page.$('.doc-card-actions button[title="変換"]');
-        expect(convertBtn).not.toBeNull();
-
         // prompt ダイアログで「1」(領収書)を入力
         page._dialogQueue.push(async dialog => {
             await dialog.accept('1');
         });
-        await convertBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="変換"]');
         await waitOverlayOpen('#doc-editor-overlay');
 
         // 領収書エディタが開いている
@@ -2291,13 +2279,10 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-doc-type="estimate"]');
 
         // 見積書から変換
-        const convertBtn = await page.$('.doc-card-actions button[title="変換"]');
-        expect(convertBtn).not.toBeNull();
-
         page._dialogQueue.push(async dialog => {
             await dialog.accept('1');
         });
-        await convertBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="変換"]');
         await waitOverlayOpen('#doc-editor-overlay');
 
         // 変換元リンクにソース帳票番号が含まれている
@@ -2364,14 +2349,11 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
 
-        const convertBtn = await page.$('.doc-card-actions button[title="変換"]');
-        expect(convertBtn).not.toBeNull();
-
         // prompt ダイアログで「2」(発注書)を入力
         page._dialogQueue.push(async dialog => {
             await dialog.accept('2');
         });
-        await convertBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="変換"]');
         await waitOverlayOpen('#doc-editor-overlay');
 
         // 発注書エディタが開いている
@@ -2393,14 +2375,11 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
 
-        const convertBtn = await page.$('.doc-card-actions button[title="変換"]');
-        expect(convertBtn).not.toBeNull();
-
         // prompt ダイアログで「3」(納品書)を入力
         page._dialogQueue.push(async dialog => {
             await dialog.accept('3');
         });
-        await convertBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="変換"]');
         await waitOverlayOpen('#doc-editor-overlay');
 
         // 納品書エディタが開いている
@@ -2422,14 +2401,11 @@ describe('E2E Test: Pado App', () => {
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
-        const convertBtn = await page.$('.doc-card-actions button[title="変換"]');
-        expect(convertBtn).not.toBeNull();
-
         // prompt ダイアログで「2」(売上伝票)を入力
         page._dialogQueue.push(async dialog => {
             await dialog.accept('2');
         });
-        await convertBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="変換"]');
         await waitOverlayOpen('#doc-editor-overlay');
 
         // 売上伝票エディタが開いている
@@ -2788,9 +2764,7 @@ describe('E2E Test: Pado App', () => {
 
         // 印刷プレビューを生成
         await page.evaluate(() => { window._printCalled = false; window.print = () => { window._printCalled = true; }; });
-        const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
-        expect(printBtn).not.toBeNull();
-        await printBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="印刷"]');
         await waitForPrint();
 
         const printHtml = await page.$eval('#print-area', el => el.innerHTML);
@@ -2815,9 +2789,7 @@ describe('E2E Test: Pado App', () => {
         expect(docCards.length).toBeGreaterThan(0);
 
         // 詳細ボタンをクリック
-        const detailBtn = await page.$('.doc-card-actions button[title="詳細"]');
-        expect(detailBtn).not.toBeNull();
-        await detailBtn.evaluate(el => el.click());
+        await clickInList('.doc-card-actions button[title="詳細"]');
         await page.waitForFunction(() => {
             const o = document.querySelector('#doc-detail-overlay');
             return o && o.style.display !== 'none';

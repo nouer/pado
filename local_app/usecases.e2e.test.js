@@ -117,6 +117,19 @@ describe('Usecase E2E Test: Pado App', () => {
 
     // ── ヘルパー: setTimeout を排除するためのイベント駆動待機 ──
 
+    // 帳票カードの中のボタンを押す。アプリは一覧を innerHTML で描き直すので、先に page.$ で取った
+    // ボタンは押すまでの間に文書から外れることがあり、押しても document の委譲まで届かない。
+    // 探すのと押すのを1回の evaluate で行い、その間に描き直しが割り込まないようにする
+    const clickInList = async (selector) => {
+        const found = await page.evaluate(s => {
+            const el = document.querySelector(s);
+            if (!el) return false;
+            el.click();
+            return true;
+        }, selector);
+        if (!found) throw new Error(`押すボタンが見つかりません: ${selector}`);
+    };
+
     // タブ/サブタブ切替完了待ち
     const clickTab = async (selector) => {
         await page.evaluate(s => document.querySelector(s)?.click(), selector);
@@ -234,12 +247,10 @@ describe('Usecase E2E Test: Pado App', () => {
     };
 
     const convertDoc = async (promptAnswer) => {
-        const convertBtn = await page.$('.doc-card-actions button[title="変換"]');
-        expect(convertBtn).not.toBeNull();
         page._dialogQueue.push(async dialog => {
             await dialog.accept(promptAnswer);
         });
-        await convertBtn.click();
+        await clickInList('.doc-card-actions button[title="変換"]');
         // エディタが開いていることを確認
         await waitOverlayOpen('#doc-editor-overlay');
     };
@@ -583,9 +594,7 @@ describe('Usecase E2E Test: Pado App', () => {
     });
 
     test('UC3-04: 見積書の詳細表示を確認する', async () => {
-        const detailBtn = await page.$('.doc-card-actions button[title="詳細"]');
-        expect(detailBtn).not.toBeNull();
-        await detailBtn.click();
+        await clickInList('.doc-card-actions button[title="詳細"]');
         await waitOverlayOpen('#doc-detail-overlay');
 
         const detailOverlay = await page.$eval('#doc-detail-overlay', el => el.style.display);
@@ -602,9 +611,7 @@ describe('Usecase E2E Test: Pado App', () => {
     test('UC3-05: 見積書の印刷プレビューに自社名と登録番号が含まれる', async () => {
         await page.evaluate(() => { window._printCalled = false; window.print = () => { window._printCalled = true; }; });
 
-        const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
-        expect(printBtn).not.toBeNull();
-        await printBtn.click();
+        await clickInList('.doc-card-actions button[title="印刷"]');
         await waitForPrint();
 
         const printed = await page.evaluate(() => window._printCalled);
@@ -662,9 +669,7 @@ describe('Usecase E2E Test: Pado App', () => {
 
         await page.evaluate(() => { window._printCalled = false; window.print = () => { window._printCalled = true; }; });
 
-        const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
-        expect(printBtn).not.toBeNull();
-        await printBtn.click();
+        await clickInList('.doc-card-actions button[title="印刷"]');
         await waitForPrint();
 
         const printHtml = await page.$eval('#print-area', el => el.innerHTML);
@@ -706,9 +711,7 @@ describe('Usecase E2E Test: Pado App', () => {
 
         await page.evaluate(() => { window._printCalled = false; window.print = () => { window._printCalled = true; }; });
 
-        const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
-        expect(printBtn).not.toBeNull();
-        await printBtn.click();
+        await clickInList('.doc-card-actions button[title="印刷"]');
         await waitForPrint();
 
         const printHtml = await page.$eval('#print-area', el => el.innerHTML);
@@ -800,13 +803,10 @@ describe('Usecase E2E Test: Pado App', () => {
         await switchDocSubTab('estimate');
 
         // 最新の見積書（コンサルティング）の変換ボタンをクリック
-        const convertBtns = await page.$$('.doc-card-actions button[title="変換"]');
-        expect(convertBtns.length).toBeGreaterThanOrEqual(1);
-
         page._dialogQueue.push(async dialog => {
             await dialog.accept('2'); // estimate → purchase_order
         });
-        await convertBtns[0].click();
+        await clickInList('.doc-card-actions button[title="変換"]');
         await waitOverlayOpen('#doc-editor-overlay');
 
         // 変換元リンク確認
@@ -881,9 +881,7 @@ describe('Usecase E2E Test: Pado App', () => {
         await switchDocSubTab('invoice');
         await waitForUI();
 
-        const editBtn = await page.$('.doc-card-actions button[title="編集"]');
-        expect(editBtn).not.toBeNull();
-        await editBtn.click();
+        await clickInList('.doc-card-actions button[title="編集"]');
         await page.waitForFunction(() => {
             const o = document.querySelector('#doc-editor-overlay');
             return o && o.style.display !== 'none';
@@ -906,8 +904,7 @@ describe('Usecase E2E Test: Pado App', () => {
         const beforeCount = beforeCards.length;
         expect(beforeCount).toBeGreaterThan(0);
 
-        const deleteBtn = await page.$('.doc-card-actions .btn-danger');
-        await deleteBtn.click();
+        await clickInList('.doc-card-actions .btn-danger');
         await waitForConfirmDialog();
 
         // 確認ダイアログでOK
