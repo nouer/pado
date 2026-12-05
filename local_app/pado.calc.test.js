@@ -42,7 +42,8 @@ const {
     rebuildDocSequences,
     normalizeDisplaySettings,
     DOC_STATUS_LABELS,
-    SELECTABLE_DOC_STATUSES
+    SELECTABLE_DOC_STATUSES,
+    MAX_DOC_SEQUENCE,
 } = require('./pado.calc.js');
 
 // ============================================================
@@ -891,6 +892,19 @@ describe('インポートデータバリデーション (UT-IMP)', () => {
         expect(r.valid).toBe(true);
         expect(r.data.partners[0].partnerCode).toBeUndefined();
     });
+
+    test('UT-IMP-115: 同じファイルの中で、別の id の帳票が同じ帳票番号を持つと拒否（空の番号は対象外）', () => {
+        const dup = validateImportData(base({ documents: [validDoc, { ...validDoc, id: 'd2' }] }));
+        expect(dup.valid).toBe(false);
+        expect(dup.error).toMatch(/docNumber/);
+        const blank = validateImportData(base({ documents: [{ ...validDoc, docNumber: '' }, { ...validDoc, id: 'd2', docNumber: '' }] }));
+        expect(blank.valid).toBe(true);
+    });
+
+    test('UT-IMP-116: 連番の上限（MAX_DOC_SEQUENCE）を超える docSequences は拒否', () => {
+        expect(validateImportData(base({ docSequences: [{ id: 'invoice_2026', lastNumber: MAX_DOC_SEQUENCE }] })).valid).toBe(true);
+        expect(validateImportData(base({ docSequences: [{ id: 'invoice_2026', lastNumber: MAX_DOC_SEQUENCE + 1 }] })).valid).toBe(false);
+    });
 });
 
 // ============================================================
@@ -1397,6 +1411,22 @@ describe('採番 (UT-DNX)', () => {
         const seqs = rebuildDocSequences(docs, [{ id: 'invoice_2026', lastNumber: 2 }, { id: 'estimate_2026', lastNumber: 20 }], 4);
         const byId = Object.fromEntries(seqs.map(s => [s.id, s.lastNumber]));
         expect(byId).toEqual({ invoice_2026: 3, invoice_2025: 9, estimate_2026: 20 });
+    });
+
+    test('UT-DNX-005: 連番の上限（8桁）を超える帳票番号は、連番の作り直しに使わない', () => {
+        const docs = [
+            { docType: 'invoice', docNumber: 'INV-2026-9007199254740991', issueDate: '2026-05-01' },
+            { docType: 'invoice', docNumber: 'INV-2026-0004', issueDate: '2026-05-01' }
+        ];
+        const byId = Object.fromEntries(rebuildDocSequences(docs, [], 4).map(x => [x.id, x.lastNumber]));
+        expect(byId).toEqual({ invoice_2026: 4 });
+        expect(MAX_DOC_SEQUENCE).toBe(99999999);
+    });
+
+    test('UT-DNX-006: 次の連番が上限を超えるなら、番号を作らず例外にする', () => {
+        expect(generateDocNumber('invoice', MAX_DOC_SEQUENCE - 1, { digits: 4 }, 2026).nextNumber).toBe(MAX_DOC_SEQUENCE);
+        expect(() => generateDocNumber('invoice', MAX_DOC_SEQUENCE, { digits: 4 }, 2026)).toThrow(/上限/);
+        expect(() => generateDocNumber('invoice', 9007199254740991, {}, 2026)).toThrow(/上限/);
     });
 });
 

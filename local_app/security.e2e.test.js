@@ -747,6 +747,125 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(await page.$eval('#stamp-notice', el => el.textContent)).toContain('¥4,000');
     });
 
+    /** 別のタブ（同じコンテキストの別ページ）で IndexedDB のレコードを消す */
+    async function deleteInOtherTab(store, id) {
+        const other = await context.newPage();
+        try {
+            await other.goto(`${BASE_URL}/manifest.json`);
+            await other.evaluate((s, key) => new Promise((resolve, reject) => {
+                const r = indexedDB.open('PadoDB');
+                r.onsuccess = () => {
+                    const tx = r.result.transaction(s, 'readwrite');
+                    tx.objectStore(s).delete(key);
+                    tx.oncomplete = () => { r.result.close(); resolve(); };
+                    tx.onerror = () => reject(tx.error);
+                };
+                r.onerror = () => reject(r.error);
+            }), store, id);
+        } finally {
+            await other.close();
+        }
+    }
+
+    test('BUG-021: 桁あふれの帳票番号を取り込んでも、以後の新規保存が終わる（番号は重ならない）', async () => {
+        await openFreshPage();
+        await importJson({
+            appName: 'pado',
+            partners: [validPartner()],
+            documents: [validDoc({ id: 'd-huge', docType: 'invoice', docNumber: 'INV-2026-9007199254740991', issueDate: '2026-05-01' })]
+        });
+        for (const name of ['桁あふれ後1', '桁あふれ後2']) {
+            await openNewDoc('invoice', { name });
+            await page.evaluate(() => { document.getElementById('doc-issue-date').value = '2026-05-01'; });
+            expect(await saveDoc()).toBe('保存しました');
+        }
+        const numbers = (await dbAll('documents')).map(d => d.docNumber);
+        expect(new Set(numbers).size).toBe(numbers.length);
+        const created = (await docsOf('invoice')).filter(d => /^桁あふれ後/.test((d.lineItems || [])[0]?.name));
+        expect(created.map(d => d.docNumber).every(n => /^INV-2026-\d{4,8}$/.test(n))).toBe(true);
+    });
+
+    test('BUG-022: 帳票番号が重なるファイル（ファイルの中・既存と）は取り込まず、DB は変わらない', async () => {
+        await openFreshPage();
+        const before = await dbCounts();
+        const existing = (await dbAll('documents')).find(d => d.docNumber);
+        let msg = await importJson({
+            appName: 'pado',
+            partners: [validPartner()],
+            documents: [validDoc({ id: 'd-a', docNumber: 'QT-2026-8001' }), validDoc({ id: 'd-b', docNumber: 'QT-2026-8001' })]
+        }, { expectConfirm: false });
+        expect(msg).toMatch(/インポートに失敗しました/);
+        expect(await dbCounts()).toEqual(before);
+
+        msg = await importJson({
+            appName: 'pado',
+            partners: [validPartner()],
+            documents: [validDoc({ id: 'd-c', docType: existing.docType, docNumber: existing.docNumber })]
+        });
+        expect(msg).toMatch(/インポートに失敗しました/);
+        expect(msg).toContain(existing.docNumber);
+        expect(await dbCounts()).toEqual(before);
+    });
+
+    test('BUG-023: 保存済みの帳票は、金額に関わらない変更で保存しても金額が変わらず、変わる保存では旧→新の合計を示す', async () => {
+        await openFreshPage();
+        await dbPut('app_settings', [
+            { id: 'tax_settings', value: { standardRate: 0.1, reducedRate: 0.08, roundingMethod: 'floor', calcMethod: 'per_line' } },
+            { id: 'company_info', value: { companyName: '適格事業者', invoiceRegNumber: 'T1234567890123', fiscalStartMonth: 4 } }
+        ]);
+        // 旧版で per_line のまま保存された請求書（999円×2行、税 99+99=198、合計 2,196円）
+        const lines = [1, 2].map(i => ({ id: `l${i}`, sortOrder: i, name: `旧明細${i}`, description: '', quantity: 1, unit: '個', unitPrice: 999, taxRateType: 'standard', amount: 999 }));
+        await dbPut('documents', [{
+            id: 'd-old', docType: 'invoice', docNumber: 'INV-2026-7001', status: 'issued', issueDate: '2026-05-01',
+            partnerId: '', partnerSnapshot: null, lineItems: lines,
+            taxSummary: { subtotal: 1998, taxDetails: [{ rateType: 'standard', rate: 0.1, taxableAmount: 1998, taxAmount: 198 }], totalTax: 198, total: 2196 },
+            notes: '', internalMemo: '', childDocIds: [], createdAt: '2026-05-01T00:00:00.000Z', updatedAt: '2026-05-01T00:00:00.000Z'
+        }]);
+        await reload();
+        const openOld = async () => {
+            await clickSubTab('invoice');
+            await page.waitForSelector('.doc-card[data-id="d-old"]');
+            await page.evaluate(() => document.querySelector('.doc-card[data-id="d-old"] .btn-outline-primary').click());
+            await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
+        };
+        // ステータスと備考だけ変えて保存 → 金額はそのまま
+        await openOld();
+        await page.select('#doc-status', 'sent');
+        await page.evaluate(() => { document.getElementById('doc-notes').value = '備考だけ変更'; });
+        expect(await saveDoc()).toBe('保存しました');
+        let saved = (await dbAll('documents')).find(d => d.id === 'd-old');
+        expect(saved.status).toBe('sent');
+        expect(saved.notes).toBe('備考だけ変更');
+        expect(saved.taxSummary.total).toBe(2196);
+        expect(saved.taxSummary.totalTax).toBe(198);
+        // 明細の単価を変えて保存 → 計算し直し、旧→新の合計をトーストで示す
+        await openOld();
+        await page.evaluate(() => {
+            const el = document.querySelector('#line-items-body tr .line-price');
+            el.value = '1999';
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const msg = await saveDoc();
+        saved = (await dbAll('documents')).find(d => d.id === 'd-old');
+        expect(saved.taxSummary.total).toBe(3297); // 2,998 円に税率ごとに1回で 299 円
+        expect(msg).toContain('¥2,196');
+        expect(msg).toContain('¥3,297');
+    });
+
+    test('BUG-024: 選んだ取引先が保存の前に別タブで消されたら、帳票を保存しない', async () => {
+        await openFreshPage();
+        await dbPut('partners', [{ ...validPartner(), createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }]);
+        await reload();
+        const before = (await dbAll('documents')).length;
+        await openNewDoc('invoice', { name: '消えた取引先' });
+        await page.select('#doc-partner', 'p-sec');
+        await deleteInOtherTab('partners', 'p-sec');
+        const msg = await saveDoc().catch(() => toastText());
+        expect(msg).toMatch(/取引先/);
+        expect(msg).not.toBe('保存しました');
+        expect((await dbAll('documents')).length).toBe(before);
+    });
+
     test('BUG-020: インポートは同じ id の既存データを上書きしない（要件どおりスキップ）', async () => {
         await openFreshPage();
         const original = (await dbAll('partners')).find(p => p.id === 'partner-001');

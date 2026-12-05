@@ -192,6 +192,9 @@ function getFiscalYear(dateStr, startMonth) {
  * @param {number} fiscalYear - 年度
  * @returns {Object} {docNumber, nextNumber}
  */
+/** 帳票番号の連番の上限（桁数の上限 8 桁に合わせる。これを超える番号は作らず、連番の作り直しにも使わない） */
+const MAX_DOC_SEQUENCE = 99999999;
+
 function generateDocNumber(docType, lastNumber, format, fiscalYear) {
     const prefix = (format && format.prefix) || DEFAULT_DOC_PREFIXES[docType] || 'DOC';
     // 区切り文字「なし」は空文字。|| だと '-' に戻ってしまう
@@ -200,6 +203,9 @@ function generateDocNumber(docType, lastNumber, format, fiscalYear) {
     const digits = normalizeDigits(format && format.digits);
 
     const nextNumber = (lastNumber || 0) + 1;
+    if (!Number.isSafeInteger(nextNumber) || nextNumber > MAX_DOC_SEQUENCE) {
+        throw new Error('帳票番号の連番が上限に達しました');
+    }
     const numPart = String(nextNumber).padStart(digits, '0');
 
     let docNumber;
@@ -236,7 +242,7 @@ const DOC_SEQ_ID_RE = /^(estimate|purchase_order|invoice|delivery_note|sales_sli
 function rebuildDocSequences(documents, sequences, fiscalStartMonth) {
     const max = new Map();
     const bump = (id, n) => {
-        if (!DOC_SEQ_ID_RE.test(id) || !Number.isSafeInteger(n) || n < 0) return;
+        if (!DOC_SEQ_ID_RE.test(id) || !Number.isSafeInteger(n) || n < 0 || n > MAX_DOC_SEQUENCE) return;
         if (!max.has(id) || n > max.get(id)) max.set(id, n);
     };
     (sequences || []).forEach(seq => { if (seq) bump(seq.id, seq.lastNumber); });
@@ -798,7 +804,7 @@ const DOCUMENT_SCHEMA = {
 
 const DOC_SEQUENCE_SCHEMA = {
     id: F.str(60, true),
-    lastNumber: F.int(0, 1000000000, true)
+    lastNumber: F.int(0, MAX_DOC_SEQUENCE, true)
 };
 
 const SETTINGS_SCHEMAS = {
@@ -925,7 +931,8 @@ function validateImportData(data, options) {
     const partners = normalizeArray('partners', PARTNER_SCHEMA, ['id', 'partnerCode']);
     const partnerIds = new Set([...(opts.existingPartnerIds || []), ...partners.ids]);
     const items = normalizeArray('items', ITEM_SCHEMA, ['id', 'itemCode']);
-    const documents = normalizeArray('documents', DOCUMENT_SCHEMA, ['id'], (d) =>
+    // 別の id で同じ帳票番号を持つ帳票も重複として拒否する（空の番号は対象外）
+    const documents = normalizeArray('documents', DOCUMENT_SCHEMA, ['id', 'docNumber'], (d) =>
         (d.partnerId && !partnerIds.has(d.partnerId)) ? '「partnerId」: 既存にもファイル内にも無い取引先を指しています' : null);
     const sequences = normalizeArray('docSequences', DOC_SEQUENCE_SCHEMA, ['id']);
     const settings = normalizeSettings(data.settings, push);
@@ -1228,6 +1235,7 @@ if (typeof module !== 'undefined' && module.exports) {
         getFiscalYear,
         generateDocNumber,
         generatePartnerCode,
+        MAX_DOC_SEQUENCE,
         generateItemCode,
         REVENUE_STAMP_TABLE,
         isRevenueStampRequired,

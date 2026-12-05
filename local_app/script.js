@@ -1477,7 +1477,7 @@ async function saveDocument() {
         await saveDocumentInner();
     } catch (e) {
         console.error('saveDocument error:', e);
-        showToast('保存中にエラーが発生しました', 'error');
+        showToast('保存できませんでした: ' + e.message, 'error');
     } finally {
         _savingDoc = false;
         if (btnSave) btnSave.disabled = false;
@@ -1556,6 +1556,7 @@ async function saveDocumentInner() {
         return;
     }
 
+    let savedMessage = '保存しました';
     if (editingDocId) {
         // 更新
         const existing = await getFromStore('documents', editingDocId);
@@ -1570,7 +1571,16 @@ async function saveDocumentInner() {
         doc.sourceDocType = existing.sourceDocType;
         doc.sourceDocNumber = existing.sourceDocNumber;
         doc.childDocIds = existing.childDocIds || [];
-        await updateInStore('documents', doc);
+        if (!amountInputsChanged(existing, doc)) {
+            // 明細の数量・単価・税区分（領収書は支払方法も）を変えていなければ、保存済みの金額をそのまま残す
+            keepStoredAmounts(existing, doc);
+        } else {
+            const oldTotal = existing.taxSummary && existing.taxSummary.total;
+            if (typeof oldTotal === 'number' && oldTotal !== doc.taxSummary.total) {
+                savedMessage = `保存しました（合計 ${formatYen(oldTotal)} → ${formatYen(doc.taxSummary.total)}）`;
+            }
+        }
+        await updateDocumentChecked(doc);
     } else {
         doc.id = generateId();
         doc.createdAt = new Date().toISOString();
@@ -1585,7 +1595,62 @@ async function saveDocumentInner() {
 
     document.getElementById('doc-editor-overlay').style.display = 'none';
     loadDocList();
-    showToast('保存しました', 'success');
+    showToast(savedMessage, 'success');
+}
+
+/** 金額に関わる入力（明細の行数・数量・単価・税区分、領収書の支払方法）が保存済みから変わったか */
+function amountInputsChanged(existing, doc) {
+    if (!existing.taxSummary) return true;
+    const before = existing.lineItems || [];
+    const after = doc.lineItems || [];
+    if (before.length !== after.length) return true;
+    const changed = after.some((line, i) => {
+        const old = before[i];
+        return Number(old.quantity) !== line.quantity
+            || Number(old.unitPrice) !== line.unitPrice
+            || (old.taxRateType || 'standard') !== (line.taxRateType || 'standard');
+    });
+    if (changed) return true;
+    return doc.docType === 'receipt' && (existing.paymentMethod || '') !== (doc.paymentMethod || '');
+}
+
+/** 保存済みの明細の金額・税の集計・印紙税額を、組み立てた帳票へ写す（計算し直した値で上書きしない） */
+function keepStoredAmounts(existing, doc) {
+    const before = existing.lineItems || [];
+    doc.lineItems = doc.lineItems.map((line, i) => (
+        typeof before[i].amount === 'number' ? { ...line, amount: before[i].amount } : line));
+    doc.taxSummary = existing.taxSummary;
+    if (doc.docType === 'receipt') {
+        doc.revenueStampRequired = existing.revenueStampRequired;
+        doc.revenueStampAmount = existing.revenueStampAmount;
+    }
+}
+
+/** 選んだ取引先がまだあるかを、書き込みと同じトランザクションで確かめる（別のタブで消された場合は中断） */
+function checkPartnerInTx(tx, partnerId, onOk, fail) {
+    if (!partnerId) { onOk(); return; }
+    const req = tx.objectStore('partners').get(partnerId);
+    req.onsuccess = () => {
+        if (!req.result) { fail(new Error('選んだ取引先は削除されています。取引先を選び直してください')); return; }
+        onOk();
+    };
+}
+
+/** 既存の帳票を更新する。帳票と取引先がまだあることを同じトランザクションで確かめる */
+async function updateDocumentChecked(doc) {
+    let failure = null;
+    try {
+        await runWriteTx(['documents', 'partners'], (tx) => {
+            const fail = (e) => { failure = e; tx.abort(); };
+            const docReq = tx.objectStore('documents').get(doc.id);
+            docReq.onsuccess = () => {
+                if (!docReq.result) { fail(new Error('この帳票は削除されています')); return; }
+                checkPartnerInTx(tx, doc.partnerId, () => tx.objectStore('documents').put(doc), fail);
+            };
+        });
+    } catch (e) {
+        throw failure || e;
+    }
 }
 
 /**
@@ -1602,38 +1667,55 @@ async function insertDocumentWithNumber(doc, companyInfo) {
     const seqKey = `${doc.docType}_${fiscalYear}`;
     const parentId = doc.sourceDocId || null;
 
-    await runWriteTx(['doc_sequences', 'documents'], (tx) => {
-        const seqStore = tx.objectStore('doc_sequences');
-        const docStore = tx.objectStore('documents');
-        const seqReq = seqStore.get(seqKey);
-        seqReq.onsuccess = () => {
-            let last = (seqReq.result && seqReq.result.lastNumber) || 0;
-            // 取り込んだ帳票などと番号が重なるときは、空いている番号まで進める
-            const tryNext = () => {
-                const r = generateDocNumber(doc.docType, last, fmt, fiscalYear);
-                const countReq = docStore.index('docNumber').count(r.docNumber);
-                countReq.onsuccess = () => {
-                    last = r.nextNumber;
-                    if (countReq.result > 0) { tryNext(); return; }
-                    doc.docNumber = r.docNumber;
-                    seqStore.put({ id: seqKey, lastNumber: last });
-                    docStore.add(doc);
-                    if (parentId) {
-                        const parentReq = docStore.get(parentId);
-                        parentReq.onsuccess = () => {
-                            const parent = parentReq.result;
-                            if (!parent) return; // 変換元が消えていても、変換元の情報は残して保存する
-                            const children = Array.isArray(parent.childDocIds) ? parent.childDocIds : [];
-                            if (!children.includes(doc.id)) {
-                                docStore.put({ ...parent, childDocIds: children.concat(doc.id) });
-                            }
-                        };
-                    }
-                };
-            };
-            tryNext();
-        };
-    });
+    let failure = null;
+    try {
+        await runWriteTx(['doc_sequences', 'documents', 'partners'], (tx) => {
+            const fail = (e) => { if (!failure) { failure = e; tx.abort(); } };
+            const seqStore = tx.objectStore('doc_sequences');
+            const docStore = tx.objectStore('documents');
+            const guard = (fn) => (...args) => { try { fn(...args); } catch (e) { fail(e); } };
+            checkPartnerInTx(tx, doc.partnerId, guard(() => {
+                const seqReq = seqStore.get(seqKey);
+                seqReq.onsuccess = guard(() => {
+                    let last = (seqReq.result && seqReq.result.lastNumber) || 0;
+                    let attempts = 0;
+                    // 取り込んだ帳票などと番号が重なるときは、空いている番号まで進める（上限と回数で必ず止める）
+                    const tryNext = () => {
+                        if (++attempts > MAX_NUMBER_ATTEMPTS) throw new Error('空いている帳票番号が見つかりません');
+                        const r = generateDocNumber(doc.docType, last, fmt, fiscalYear);
+                        const countReq = docStore.index('docNumber').count(r.docNumber);
+                        countReq.onsuccess = guard(() => {
+                            last = r.nextNumber;
+                            if (countReq.result > 0) { tryNext(); return; }
+                            doc.docNumber = r.docNumber;
+                            seqStore.put({ id: seqKey, lastNumber: last });
+                            docStore.add(doc);
+                            if (parentId) addChildToParent(docStore, parentId, doc.id);
+                        });
+                    };
+                    tryNext();
+                });
+            }), fail);
+        });
+    } catch (e) {
+        throw failure || e;
+    }
+}
+
+/** 番号の重なりを避けて進める回数の上限 */
+const MAX_NUMBER_ATTEMPTS = 1000;
+
+/** 変換元の childDocIds に変換先を加える（変換元が消えていても、変換先の変換元の情報は残して保存する） */
+function addChildToParent(docStore, parentId, childId) {
+    const parentReq = docStore.get(parentId);
+    parentReq.onsuccess = () => {
+        const parent = parentReq.result;
+        if (!parent) return;
+        const children = Array.isArray(parent.childDocIds) ? parent.childDocIds : [];
+        if (!children.includes(childId)) {
+            docStore.put({ ...parent, childDocIds: children.concat(childId) });
+        }
+    };
 }
 
 async function editDocument(id) {
@@ -2294,9 +2376,13 @@ async function importAllData(data, options) {
             }
 
             const docIds = new Set(read.documents.map(d => d.id));
+            const docNumbers = new Set(read.documents.map(d => d.docNumber).filter(n => n));
             const finalDocs = read.documents.slice();
             for (const doc of data.documents) {
                 if (docIds.has(doc.id)) continue;
+                if (doc.docNumber && docNumbers.has(doc.docNumber)) {
+                    throw new Error(`帳票番号「${doc.docNumber}」が既存の帳票と重なっています`);
+                }
                 if (doc.partnerId && !partnerIds.has(doc.partnerId)) {
                     throw new Error(`帳票「${doc.docNumber || doc.id}」の取引先が見つかりません（別の画面で削除された可能性があります）`);
                 }
