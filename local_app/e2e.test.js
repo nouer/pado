@@ -196,20 +196,26 @@ describe('E2E Test: Pado App', () => {
         await freshPage.setViewport({ width: 1280, height: 800 });
         freshPage.on('dialog', async dialog => { await dialog.accept(); });
 
-        await freshPage.goto(baseUrl, { waitUntil: 'networkidle2', timeout: 60000 });
+        // 別タブを開いている間は元の page の描画が止まる。失敗しても必ず閉じる
+        try {
+            const response = await freshPage.goto(baseUrl, { waitUntil: 'networkidle2', timeout: 60000 });
 
-        // スピナー要素がHTMLに存在する
-        const spinner = await freshPage.$('.loading-spinner');
-        expect(spinner).not.toBeNull();
+            // スピナーはサーバーが返す HTML に入っている（起動後は帳票一覧の描画で置き換わるため、DOM ではなく HTML で見る）
+            const html = await response.text();
+            expect(html).toContain('<div class="loading-spinner"></div>');
 
-        // 初期化完了まで待機
-        await freshPage.waitForFunction(() => document.body.dataset.appReady === 'true', { timeout: 30000, polling: 100 });
+            // 初期化完了まで待機
+            await freshPage.waitForFunction(() => document.body.dataset.appReady === 'true', { timeout: 30000, polling: 100 });
 
-        // スピナーが非表示になっている
-        const spinnerDisplay = await freshPage.$eval('.loading-spinner', el => getComputedStyle(el).display);
-        expect(spinnerDisplay).toBe('none');
-
-        await freshPage.close();
+            // 初期化後はスピナーが見えていない（置き換え済み、または非表示）
+            const spinnerVisible = await freshPage.evaluate(() => {
+                const el = document.querySelector('.loading-spinner');
+                return !!el && getComputedStyle(el).display !== 'none';
+            });
+            expect(spinnerVisible).toBe(false);
+        } finally {
+            await freshPage.close();
+        }
     });
 
     // ============================================================
@@ -222,14 +228,17 @@ describe('E2E Test: Pado App', () => {
         const consoleLogs = [];
         freshPage.on('console', msg => consoleLogs.push(msg.text()));
 
-        await freshPage.goto(baseUrl, { waitUntil: 'networkidle2', timeout: 60000 });
-        await freshPage.waitForFunction(() => document.body.dataset.appReady === 'true', { timeout: 30000, polling: 100 });
-        await freshPage.evaluate(() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))));
+        try {
+            await freshPage.goto(baseUrl, { waitUntil: 'networkidle2', timeout: 60000 });
+            await freshPage.waitForFunction(() => document.body.dataset.appReady === 'true', { timeout: 30000, polling: 100 });
+            await freshPage.evaluate(() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))));
 
-        const initLog = consoleLogs.find(t => /\[Pado\] init:.*ms/.test(t));
-        expect(initLog).toBeTruthy();
+            const initLog = consoleLogs.find(t => /\[Pado\] init:.*ms/.test(t));
+            expect(initLog).toBeTruthy();
 
-        await freshPage.close();
+        } finally {
+            await freshPage.close();
+        }
     });
 
     // ============================================================
