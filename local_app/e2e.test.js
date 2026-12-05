@@ -16,6 +16,8 @@ describe('E2E Test: Pado App', () => {
     let page;
     let baseUrl = 'http://pado-app:80';
     const pageErrors = [];
+    // テストごとに消す pageErrors とは別に、全体の記録を残す（最後のテストで全体を見る）
+    const allPageErrors = [];
     let testCount = 0;
 
     // 1件が2分を超えたら止める（固まったテストで全体を待たせない）
@@ -78,6 +80,7 @@ describe('E2E Test: Pado App', () => {
         page.on('pageerror', error => {
             console.error('Browser Page Error:', error.message);
             pageErrors.push(error.message);
+            allPageErrors.push(`${expect.getState().currentTestName}: ${error.message}`);
         });
 
         page.on('console', msg => {
@@ -617,6 +620,7 @@ describe('E2E Test: Pado App', () => {
         await page.evaluate(() => { window._printCalled = false; window.print = () => { window._printCalled = true; }; });
 
         const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
+        expect(printBtn).not.toBeNull();
         if (printBtn) {
             await printBtn.evaluate(el => el.click());
             await waitForPrint();
@@ -658,6 +662,7 @@ describe('E2E Test: Pado App', () => {
 
         // 明細: 単価30,000（税抜5万円未満）
         const nameInput = await page.$('#line-items-body .line-name');
+        expect(nameInput).not.toBeNull();
         if (nameInput) {
             await nameInput.click({ clickCount: 3 });
             await nameInput.type('テスト品');
@@ -702,6 +707,7 @@ describe('E2E Test: Pado App', () => {
 
         // 明細: 単価60,000（税抜5万円以上）
         const nameInput = await page.$('#line-items-body .line-name');
+        expect(nameInput).not.toBeNull();
         if (nameInput) {
             await nameInput.click({ clickCount: 3 });
             await nameInput.type('高額品');
@@ -822,6 +828,7 @@ describe('E2E Test: Pado App', () => {
         await page.evaluate(() => { window._printCalled = false; window.print = () => { window._printCalled = true; }; });
 
         const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
+        expect(printBtn).not.toBeNull();
         if (printBtn) {
             await printBtn.evaluate(el => el.click());
             await waitForPrint();
@@ -1623,6 +1630,7 @@ describe('E2E Test: Pado App', () => {
             return { name: item.name, unitPrice: item.defaultUnitPrice, unit: item.unit, taxRateType: item.taxRateType };
         });
 
+        expect(itemInfo).not.toBeNull();
         if (itemInfo) {
             // 品目名を入力してchangeイベント発火
             const nameInput = await page.$('#line-items-body .line-name');
@@ -1997,6 +2005,7 @@ describe('E2E Test: Pado App', () => {
         // 既存の見積書の印刷プレビューを確認
         await page.evaluate(() => { window._printCalled = false; window.print = () => { window._printCalled = true; }; });
         const printBtn = await page.$('.doc-card-actions button[title="印刷"]');
+        expect(printBtn).not.toBeNull();
         if (printBtn) {
             await printBtn.evaluate(el => el.click());
             await waitForPrint();
@@ -2037,15 +2046,30 @@ describe('E2E Test: Pado App', () => {
         expect(sepSelect).not.toBeNull();
         const originalSep = await page.evaluate(el => el.value, sepSelect);
 
-        // '/'に変更
-        await page.evaluate(el => el.value = '/', sepSelect);
-        await page.click('#btn-save-number-format');
-        await waitForUI();
-
-        // 元に戻す
-        await page.evaluate((el, v) => el.value = v, sepSelect, originalSep);
-        await page.click('#btn-save-number-format');
-        await waitForUI();
+        const savedSeparator = () => page.evaluate(async () => {
+            const fmt = await getSetting('number_format');
+            return fmt && fmt.invoice ? fmt.invoice.separator : undefined;
+        });
+        // 画面にある選択肢の '_' に変更して保存し、設定に入ったことを確かめる
+        const options = await page.evaluate(el => [...el.options].map(o => o.value), sepSelect);
+        expect(options).toContain('_');
+        try {
+            await page.evaluate(el => { el.value = '_'; el.dispatchEvent(new Event('change', { bubbles: true })); }, sepSelect);
+            await page.click('#btn-save-number-format');
+            await page.waitForFunction(async () => {
+                const fmt = await getSetting('number_format');
+                return fmt && fmt.invoice && fmt.invoice.separator === '_';
+            }, { timeout: 5000, polling: 100 });
+            expect(await savedSeparator()).toBe('_');
+        } finally {
+            // 元に戻す
+            await page.evaluate((el, v) => { el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); }, sepSelect, originalSep);
+            await page.click('#btn-save-number-format');
+            await page.waitForFunction(async (v) => {
+                const fmt = await getSetting('number_format');
+                return fmt && fmt.invoice && fmt.invoice.separator === v;
+            }, { timeout: 5000, polling: 100 }, originalSep);
+        }
     });
 
     // ============================================================
@@ -2936,6 +2960,6 @@ describe('E2E Test: Pado App', () => {
     // JSエラーなし確認
     // ============================================================
     test('テスト全体でJSエラーが発生していない', async () => {
-        expect(pageErrors).toHaveLength(0);
+        expect(allPageErrors).toEqual([]);
     });
 });
