@@ -887,6 +887,34 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(new Set(numbers).size).toBe(numbers.length);
     });
 
+    test('BUG-026: 帳票の種別を素早く切り替えても、一覧は最後に選んだ種別の帳票だけになる', async () => {
+        await openFreshPage();
+        await dbPut('partners', [validPartner()]);
+        await dbPut('documents', [
+            validDoc({ id: 'd-est', docType: 'estimate', docNumber: 'QT-2026-0001' }),
+            validDoc({ id: 'd-inv', docType: 'invoice', docNumber: 'INV-2026-0001' })
+        ]);
+        await reload();
+        const ids = await page.evaluate(async () => {
+            // 請求書の読み出しだけを遅らせ、後から始めた見積書の描画より遅く終わるようにする
+            const orig = getByIndex;
+            getByIndex = async (store, index, value) => {
+                const r = await orig(store, index, value);
+                if (value === 'invoice') await new Promise(res => setTimeout(res, 400));
+                return r;
+            };
+            try {
+                switchDocSubTab('invoice');
+                switchDocSubTab('estimate');
+                await new Promise(res => setTimeout(res, 900));
+            } finally { getByIndex = orig; }
+            return [...document.querySelectorAll('#doc-list .doc-card')].map(c => c.dataset.id);
+        });
+        const typeOf = Object.fromEntries((await dbAll('documents')).map(d => [d.id, d.docType]));
+        expect(ids).toContain('d-est');
+        expect([...new Set(ids.map(id => typeOf[id]))]).toEqual(['estimate']);
+    });
+
     test('BUG-020: インポートは同じ id の既存データを上書きしない（要件どおりスキップ）', async () => {
         await openFreshPage();
         const original = (await dbAll('partners')).find(p => p.id === 'partner-001');

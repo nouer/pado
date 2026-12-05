@@ -170,6 +170,14 @@ describe('E2E Test: Pado App', () => {
             s => document.querySelector(s)?.classList.contains('active'),
             { timeout: 5000, polling: 100 }, selector
         );
+        // 帳票の種別は、その種別の一覧を描き終えるまで待つ（前の種別のボタンを押さない）
+        const m = selector.match(/data-doc-type="(\w+)"/);
+        if (m) {
+            await page.waitForFunction(
+                t => document.getElementById('doc-list')?.dataset.docType === t,
+                { timeout: 5000, polling: 50 }, m[1]
+            );
+        }
     };
 
     // UI描画完了待ち（IndexedDB非同期処理を含むDOM更新後）
@@ -2074,20 +2082,31 @@ describe('E2E Test: Pado App', () => {
 
         // 番号形式の欄も loadSettings が描き直すので、押すたびに探し直す
         const yearSelector = 'input[data-type="invoice"][data-field="includeYear"]';
+        await page.waitForSelector(yearSelector, { timeout: 5000 });   // 番号形式の欄を描き終えるまで待つ
+        const savedIncludeYear = () => page.evaluate(async () => {
+            const nf = await loadNumberFormat();
+            return nf.invoice ? nf.invoice.includeYear !== false : true;
+        });
         const originalChecked = await page.$eval(yearSelector, el => el.checked);
 
-        // トグルOFF
-        if (originalChecked) {
-            await clickInList(yearSelector);
-        }
-        await page.click('#btn-save-number-format');
-        await waitForUI();
-
-        // 元に戻す
-        if (originalChecked) {
-            await clickInList(yearSelector);
+        try {
+            // トグルOFFにして保存し、設定に入ったことを確かめる
+            if (originalChecked) await clickInList(yearSelector);
             await page.click('#btn-save-number-format');
-            await waitForUI();
+            await page.waitForFunction(async () => {
+                const nf = await loadNumberFormat();
+                return !!nf.invoice && nf.invoice.includeYear === false;
+            }, { timeout: 5000, polling: 100 });
+            expect(await savedIncludeYear()).toBe(false);
+        } finally {
+            // 元に戻す（次のテストへ状態を残さない）
+            if (originalChecked) {
+                await page.waitForSelector(yearSelector, { timeout: 5000 });
+                if (!(await page.$eval(yearSelector, el => el.checked))) await clickInList(yearSelector);
+                await page.click('#btn-save-number-format');
+                await page.waitForFunction(async () => (await loadNumberFormat()).invoice?.includeYear !== false,
+                    { timeout: 5000, polling: 100 });
+            }
         }
     });
 
@@ -2456,11 +2475,15 @@ describe('E2E Test: Pado App', () => {
 
         // エクスポートボタンをJSクリック
         await page.evaluate(() => document.getElementById('btn-export').click());
-        await waitForUI();
 
-        // ダウンロードファイルが存在する
-        const files = fs.existsSync(downloadPath) ? fs.readdirSync(downloadPath) : [];
-        const exportFile = files.find(f => f.startsWith('pado_export_') && f.endsWith('.json'));
+        // ダウンロードファイルが存在する（書き出しの完了を待つ。固定の短い待ちでは間に合わないことがある）
+        const findExport = () => (fs.existsSync(downloadPath) ? fs.readdirSync(downloadPath) : [])
+            .find(f => f.startsWith('pado_export_') && f.endsWith('.json'));
+        const deadline = Date.now() + 10000;
+        while (!findExport() && Date.now() < deadline) {
+            await new Promise(r => setTimeout(r, 100));
+        }
+        const exportFile = findExport();
         expect(exportFile).toBeTruthy();
 
         // JSONとして有効であることを確認

@@ -1039,8 +1039,15 @@ function initItemEvents() {
 // ============================================================
 // 帳票一覧
 // ============================================================
+// 一覧の描画の世代。種別やタブを素早く切り替えると前の描画が後から終わることがあり、
+// 古い結果で一覧を上書きしないよう、最後に始めた描画だけを画面へ書く
+let docListGeneration = 0;
+
 async function loadDocList(displaySettings) {
-    const allDocs = await getByIndex('documents', 'docType', currentDocType);
+    const generation = ++docListGeneration;
+    const docType = currentDocType;
+    const allDocs = await getByIndex('documents', 'docType', docType);
+    if (generation !== docListGeneration) return;
     const search = document.getElementById('doc-search').value.toLowerCase();
     const statusFilter = document.getElementById('doc-status-filter').value;
 
@@ -1066,12 +1073,14 @@ async function loadDocList(displaySettings) {
 
     if (filtered.length === 0) {
         list.innerHTML = '';
+        list.dataset.docType = docType;
         empty.style.display = 'block';
         return;
     }
     empty.style.display = 'none';
 
     if (!displaySettings) displaySettings = await loadDisplaySettings();
+    if (generation !== docListGeneration) return;
 
     list.innerHTML = filtered.map(d => {
         const statusClass = statusClassOf(d.status);
@@ -1108,6 +1117,7 @@ async function loadDocList(displaySettings) {
                 </div>
             </div>`;
     }).join('');
+    list.dataset.docType = docType;   // 描き終えた種別（テストが待つ目印にも使う）
 }
 
 function initDocListEvents() {

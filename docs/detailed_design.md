@@ -436,6 +436,10 @@
 - **消失条件1**: `loadDocList()` が `list.innerHTML = ...` で上書きすることで自動的に消える
 - **消失条件2**: `body[data-app-ready="true"] .loading-spinner { display: none }` で確実に非表示化
 
+### 帳票一覧の描画の順序
+
+`loadDocList()` は呼ぶたびに世代の番号を進め、読み出しの後で自分が最新の世代でなければ画面へ書かずに終わる。種別やタブを素早く切り替えたとき、先に始めて後から終わった描画が、最後に選んだ種別の一覧を上書きしないためである。描き終えたら `#doc-list` の `data-doc-type` に、描いた種別を記す。
+
 #### インラインクリティカルCSS
 
 - `<head>` 内の `<link rel="stylesheet">` より前に `<style>` タグでクリティカルCSSをインライン展開

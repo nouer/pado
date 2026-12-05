@@ -137,6 +137,14 @@ describe('Usecase E2E Test: Pado App', () => {
             s => document.querySelector(s)?.classList.contains('active'),
             { timeout: 5000 }, selector
         );
+        // 帳票の種別は、その種別の一覧を描き終えるまで待つ（前の種別のボタンを押さない）
+        const m = selector.match(/data-doc-type="(\w+)"/);
+        if (m) {
+            await page.waitForFunction(
+                t => document.getElementById('doc-list')?.dataset.docType === t,
+                { timeout: 5000, polling: 50 }, m[1]
+            );
+        }
     };
 
     // UI描画完了待ち
