@@ -11,6 +11,7 @@ local_app/
 ├── pado.calc.js        # 計算ロジック（純粋関数のみ）
 ├── pado.calc.test.js   # ユニットテスト
 ├── e2e.test.js         # E2Eテスト
+├── security.e2e.test.js # セキュリティ・不具合修正のE2E（テストごとに新しいコンテキスト）
 ├── usecases.e2e.test.js # ユースケースE2Eテスト
 ├── sw.js               # Service Worker（PWAキャッシュ）
 ├── version.js          # ビルドバージョン・日時（自動生成）
@@ -18,7 +19,9 @@ local_app/
 ├── manifest.json       # PWAマニフェスト
 ├── notify.html         # リリース通知ページ
 ├── usecases_showcase.html # ユースケース紹介ページ
-└── promotion.html      # プロモーションページ
+├── promotion.html      # プロモーションページ
+└── vercel.json         # 本番の応答ヘッダー（CSP 等）とテストのファイルの redirects
+nginx/default.conf      # 検証用の配信。ヘッダーは vercel.json と同じ値にする
 docs/                   # 設計・仕様ドキュメント
 scripts/                # ビルド・デプロイスクリプト
 tasks/                  # タスク管理・lessons learned
@@ -36,14 +39,12 @@ bash scripts/build.sh
 # 強制リビルド
 bash scripts/rebuild.sh
 
-# ユニットテスト
-npm test
+# 全テスト（ビルド→ユニット＋E2E→ユースケース。段ごとに期限 TEST_TIMEOUT_SEC、既定900秒）。CI も同じ
+bash scripts/test.sh
 
-# ユースケースE2Eテスト
-npm run test:usecases
-
-# E2Eテスト（Docker内で実行）
-docker compose run --rm pado-test
+# 個別に（Docker内で実行）
+docker compose run --rm pado-test npm test               # ユニット＋E2E
+docker compose run --rm pado-test npm run test:usecases  # ユースケースE2E
 ```
 
 ## コーディング規約
@@ -51,7 +52,9 @@ docker compose run --rm pado-test
 - `pado.calc.js` には純粋関数のみ（DOM操作・IndexedDB操作禁止）
 - `script.js` にUI操作・DB操作を集約
 - 外部ライブラリ追加禁止（vanilla JSのみ）
-- HTML特殊文字は必ず `escapeHtml()` でエスケープ
+- HTML特殊文字は必ず `escapeHtml()` でエスケープ（属性値も）
+- インラインの `onclick` は使わない（CSP で動かない）。ボタンは `data-action`・`data-id` を付け、`script.js` の `ACTION_HANDLERS` に足す
+- IndexedDB への複数の書き込みは `runWriteTx` の1トランザクションで行い、読み出し・確認・書き込みを同じトランザクションの中で済ませる
 
 ## ドキュメント更新ルール
 

@@ -2,100 +2,62 @@
 
 ## 1. 消費税計算アルゴリズム
 
-### 1.1 明細行ごとの税計算 (`calcLineTax`)
-
 **ファイル**: `pado.calc.js`
 
-#### アルゴリズム
+浮動小数の掛け算・割り算で円を出さない。数量は小数第2位までなので100倍した整数、税率は1万分率の整数にして、整数の割り算と端数処理で計算する。
+
+### 1.1 明細行の金額 (`calcLineAmount`)
 
 ```
-入力: amount (number, 税抜金額), taxRateType (string), roundingMethod (string)
-出力: taxAmount (integer, 消費税額)
+入力: quantity（0以上、小数第2位まで）, unitPrice（0以上の整数）
+出力: 金額（円・整数、1円未満は切り捨て）
 
-1. IF taxRateType === 'exempt' THEN RETURN 0
-2. rate = taxRateType === 'rate10' ? 0.10 : 0.08
-3. rawTax = amount * rate
-4. SWITCH roundingMethod:
-     'floor': RETURN Math.floor(rawTax)
-     'round': RETURN Math.round(rawTax)
-     'ceil':  RETURN Math.ceil(rawTax)
-     default: RETURN Math.floor(rawTax)
+1. q100 = round(quantity × 100)
+2. IF unitPrice が整数 AND quantity × 100 が q100 とほぼ等しい（誤差 1e-6 未満）
+     n = q100 × unitPrice
+     IF n が安全な整数 THEN RETURN divideRounded(n, 100, 'floor')
+3. RETURN floor(quantity × unitPrice)   // 旧版で保存した、条件に合わない値だけ
 ```
 
-### 1.2 帳票合計計算 (`calcDocumentTotals`)
+例: 0.29 × 100円 は、浮動小数では 28.999… で 28円になるが、本関数では 29 × 100 ÷ 100 = 29円。1.15 × 100円 = 115円、2.01 × 300円 = 603円。
 
-**ファイル**: `pado.calc.js`
-
-#### アルゴリズム
+### 1.2 消費税額 (`calcTaxAmount`)
 
 ```
-入力: lines (Array, 明細行), taxCalcMethod (string), roundingMethod (string)
-出力: {
-  subtotal, tax10Base, tax10Amount, tax8Base, tax8Amount,
-  taxExemptAmount, totalAmount
-}
+入力: taxableAmount（円・整数）, rate（例 0.1）, method（'floor' | 'round' | 'ceil'）
+出力: 消費税額（円・整数）
 
-CASE taxCalcMethod === 'per_line':
-  1. FOR EACH line IN lines:
-       a. line.amount = line.quantity * line.unitPrice
-       b. line.taxAmount = calcLineTax(line.amount, line.taxRateType, roundingMethod)
-  2. subtotal = SUM(lines[].amount)
-  3. tax10Base = SUM(lines WHERE taxRateType='rate10')[].amount)
-  4. tax10Amount = SUM(lines WHERE taxRateType='rate10')[].taxAmount)
-  5. tax8Base = SUM(lines WHERE taxRateType='rate8')[].amount)
-  6. tax8Amount = SUM(lines WHERE taxRateType='rate8')[].taxAmount)
-  7. taxExemptAmount = SUM(lines WHERE taxRateType='exempt')[].amount)
-  8. totalAmount = subtotal + tax10Amount + tax8Amount
-
-CASE taxCalcMethod === 'per_total':
-  1. FOR EACH line IN lines:
-       a. line.amount = line.quantity * line.unitPrice
-  2. subtotal = SUM(lines[].amount)
-  3. tax10Base = SUM(lines WHERE taxRateType='rate10')[].amount)
-  4. tax10Amount = applyRounding(tax10Base * 0.10, roundingMethod)
-  5. tax8Base = SUM(lines WHERE taxRateType='rate8')[].amount)
-  6. tax8Amount = applyRounding(tax8Base * 0.08, roundingMethod)
-  7. taxExemptAmount = SUM(lines WHERE taxRateType='exempt')[].amount)
-  8. totalAmount = subtotal + tax10Amount + tax8Amount
-
-RETURN { subtotal, tax10Base, tax10Amount, tax8Base, tax8Amount,
-         taxExemptAmount, totalAmount }
+1. bp = round(rate × 10000)          // 0.1 → 1000、0.08 → 800
+2. RETURN divideRounded(taxableAmount × bp, 10000, method)
 ```
 
-#### 端数処理関数 (`applyRounding`)
+`divideRounded(n, d, method)` は 0以上の整数 n を d で割った商と余りから、切り捨て・四捨五入（余り×2 ≥ d で繰り上げ）・切り上げを決める。
+
+### 1.3 税率別の集計 (`calculateTaxSummary`)
 
 ```
-入力: value (number), roundingMethod (string)
-出力: integer
+入力: lineItems, taxSettings { standardRate, reducedRate, roundingMethod, calcMethod }
+出力: { subtotal, taxDetails: [{ rateType, rate, taxableAmount, taxAmount }], totalTax, total }
 
-SWITCH roundingMethod:
-  'floor': RETURN Math.floor(value)
-  'round': RETURN Math.round(value)
-  'ceil':  RETURN Math.ceil(value)
-  default: RETURN Math.floor(value)
+1. 税率は数値ならそのまま使う（0% を 10% に置き換えない）。無ければ 0.1 / 0.08
+2. calcMethod が 'per_line' のときだけ明細行ごと。それ以外（未設定を含む）は 'per_total'
+3. 明細行の金額を税区分（standard / reduced / exempt）ごとに合計する
+4. per_total: 税区分ごとの合計に calcTaxAmount を1回だけ掛ける
+   per_line : 明細行ごとに calcTaxAmount を掛けて合計する
+5. totalTax = 税額の合計、total = subtotal + totalTax
 ```
 
-#### 計算例（明細行ごと・切り捨て）
+### 1.4 適格請求書での計算方式 (`resolveTaxSettings`)
 
-| 品目 | 数量 | 単価 | 税区分 | 金額 | 消費税 |
-|------|------|------|--------|------|--------|
-| Webサイト制作 | 1 | 300,000 | 10% | 300,000 | 30,000 |
-| ロゴデザイン | 1 | 55,000 | 10% | 55,000 | 5,500 |
-| 飲料 | 10 | 150 | 8% | 1,500 | 120 |
+```
+入力: taxSettings, sellerRegNumber（自社の登録番号）
+出力: 帳票の計算に使う taxSettings
 
-- 小計: 356,500
-- 10%対象: 355,000 / 消費税(10%): 35,500
-- 8%対象: 1,500 / 消費税(8%): 120
-- 合計: 392,120
+1. IF sellerRegNumber が空でない THEN calcMethod = 'per_total' に置き換えて返す
+2. それ以外は calcMethod が 'per_line' のときだけ 'per_line'、ほかは 'per_total'
+```
 
-#### 計算例（合計に対して・切り捨て）
-
-同じ明細行の場合:
-- 10%対象合計: 355,000 → 消費税: Math.floor(355,000 * 0.10) = 35,500
-- 8%対象合計: 1,500 → 消費税: Math.floor(1,500 * 0.08) = 120
-- 合計: 392,120
-
-（この例では結果が同一だが、端数が発生する場合に差異が生じる）
+根拠は国税庁 インボイスQ&A 問57（令和6年4月改訂）。「一の適格請求書につき、税率ごとに１回の端数処理を行う必要があります」とあり、明細行ごとに端数処理して合計する方法は認められていない。帳票の保存・編集画面の再計算・変換で使う。
 
 #### 端数が生じる場合の差異例
 
@@ -105,142 +67,100 @@ SWITCH roundingMethod:
 | 品目B | 1 | 999 | 10% | 999 |
 | 品目C | 1 | 999 | 10% | 999 |
 
-明細行ごと（切り捨て）: 各行 Math.floor(999 * 0.10) = 99 → 消費税合計 = 297
-合計に対して（切り捨て）: Math.floor(2997 * 0.10) = Math.floor(299.7) = 299
+- 明細行ごと（切り捨て）: 各行 99 円 → 消費税合計 297 円
+- 合計に対して（切り捨て）: 2,997 × 10% = 299.7 → 299 円
+
+### 1.5 保存済みの帳票の金額
+
+明細の金額（`lineItems[].amount`）・税の集計（`taxSummary`）・印紙税額（`revenueStampAmount`）は保存時に計算して帳票に記録する。一覧・詳細・印刷は記録した値を表示し、計算し直さない。計算方式や印紙税額表を変えても、保存済みの帳票の表示と印刷は変わらない。値が変わるのは、その帳票を編集画面で開いて保存し直したときだけである。
 
 ---
 
 ## 2. 帳票番号生成アルゴリズム
 
-### 関数: `generateDocNumber(docType, currentNumber)`
-
-**ファイル**: `pado.calc.js`
-
-#### アルゴリズム
+### 関数: `generateDocNumber(docType, lastNumber, format, fiscalYear)`
 
 ```
-入力: docType (string), currentNumber (integer)
-出力: docNumber (string)
+入力: docType, lastNumber（これまでの最大の連番）, format { prefix, separator, includeYear, digits }, fiscalYear
+出力: { docNumber, nextNumber }
 
-1. prefix = DOC_PREFIX_MAP[docType]
-     estimate       → "EST"
-     purchase_order → "PO"
-     invoice        → "INV"
-     delivery_note  → "DN"
-     sales_slip     → "SS"
-     purchase_slip  → "PS"
-     receipt        → "RCP"
-2. year = new Date().getFullYear()
-3. nextNum = currentNumber + 1
-4. IF nextNum > 9999 THEN THROW "帳票番号が上限に達しました"
-5. paddedNum = String(nextNum).padStart(4, '0')
-6. RETURN `${prefix}-${year}-${paddedNum}`
+1. prefix = format.prefix、無ければ種別の既定（QT・PO・INV・DN・SS・PS・RC など）
+2. sep = format.separator が文字列ならそのまま（空文字 = 区切りなし）、それ以外は '-'
+3. digits = normalizeDigits(format.digits)   // 1〜8 の整数。数でなければ 4
+4. nextNumber = lastNumber + 1
+5. includeYear が false でなければ `${prefix}${sep}${fiscalYear}${sep}${連番}`、false なら `${prefix}${sep}${連番}`
 ```
 
-#### 生成例
+### 年度 (`getFiscalYear`)
 
-| 帳票種別 | 連番 | 結果 |
-|---------|------|------|
-| invoice (初回) | 0 | INV-2026-0001 |
-| invoice (2件目) | 1 | INV-2026-0002 |
-| estimate (初回) | 0 | EST-2026-0001 |
-| receipt (100件目) | 99 | RCP-2026-0100 |
+発行日（`YYYY-MM-DD`）を端末の地域の日付として読み、期首月より前の月なら前年を年度とする。日付として正しくない値なら `null` を返す。発行日が空のまま保存したときは、当日の日付で年度を決める（`QT-NaN-0001` にしない）。
 
-### 関数: `getSequenceKey(docType, year)`
+### 保存時の採番
+
+新規保存では、1つのトランザクションの中で次を行う。
+
+1. `doc_sequences` から `${docType}_${年度}` の連番を読む
+2. `generateDocNumber` で番号を作り、`documents` の `docNumber` 索引で同じ番号を数える
+3. 同じ番号があれば連番を進めて 2 に戻る（取り込んだ帳票と重ならないように）
+4. 連番を書き、帳票を追加する
+
+`includeYear` を false にしている種別では、年度が変わっても同じ形の番号になる。そのため年度をまたぐと、前年度の番号と重ならないよう連番が続きから振られる。
+
+### 連番の作り直し (`rebuildDocSequences`)
+
+インポートとサンプルの取り込みの後、取り込んだ帳票と連番から連番を作り直す。
 
 ```
-入力: docType (string), year (number)
-出力: sequenceKey (string)
+入力: documents, sequences, fiscalStartMonth
+出力: [{ id: `${docType}_${年度}`, lastNumber }]
 
-1. prefix = DOC_PREFIX_MAP[docType]
-2. RETURN `${prefix}-${year}`
+1. 既存と取り込んだ sequences の値を、id ごとの最大値として集める
+2. 帳票ごとに年度を求め（発行日、無ければ作成日時）、帳票番号の連番を読む
+     年度を含む番号: 年度の後ろの数字（`${年度}[-_]?(\d+)$`）
+     含まない番号: 末尾の数字（`(\d+)$`）
+3. id ごとに最大値を lastNumber とする
 ```
-
-用途: `doc_sequences` ストアのキーとして使用。年が変わると連番がリセットされる。
 
 ---
 
 ## 3. 収入印紙税額判定アルゴリズム
 
-### 関数: `calcStampTax(taxExcludedAmount)`
-
-**ファイル**: `pado.calc.js`
-
-#### アルゴリズム
+### 関数: `isRevenueStampRequired(amount, paymentMethod)` / `getRevenueStampAmount(amount, paymentMethod)`
 
 ```
-入力: taxExcludedAmount (number, 税抜金額)
-出力: { required: boolean, amount: number }
+入力: amount（税抜金額）, paymentMethod（支払方法）
+出力: 要否 / 印紙税額
 
-1. IF taxExcludedAmount < 50000
-     RETURN { required: false, amount: 0 }
-2. STAMP_TABLE = [
-     { threshold:    50000, tax:      0 },  // (不要、step 1で除外済み)
-     { threshold:  1000000, tax:    200 },
-     { threshold:  2000000, tax:    400 },
-     { threshold:  3000000, tax:    600 },
-     { threshold:  5000000, tax:   1000 },
-     { threshold: 10000000, tax:   2000 },
-     { threshold: 30000000, tax:   6000 },
-     { threshold: 50000000, tax:  10000 },
-     { threshold:100000000, tax:  20000 },
-     { threshold:200000000, tax:  40000 },
-     { threshold:300000000, tax:  60000 },
-     { threshold:500000000, tax: 100000 }
-   ]
-3. FOR i = STAMP_TABLE.length - 1 DOWN TO 0:
-     IF taxExcludedAmount > STAMP_TABLE[i].threshold
-       RETURN { required: true, amount: STAMP_TABLE[i+1 < length ? i+1 : 特殊].tax }
-     (上の閾値を超えるものを見つけて対応する税額を返す)
-4. 5億円超の場合:
-     RETURN { required: true, amount: 200000 }
+1. IF paymentMethod === 'credit_card' THEN 不要（0円）
+2. IF amount < 50,000 THEN 不要（0円）
+3. REVENUE_STAMP_TABLE を上から見て、amount ≤ threshold となる最初の段の税額
 ```
 
-より正確な実装:
+| 税抜金額 | 印紙税額 |
+|---------|---------|
+| 5万円未満 | 非課税 |
+| 100万円以下 | 200円 |
+| 200万円以下 | 400円 |
+| 300万円以下 | 600円 |
+| 500万円以下 | 1,000円 |
+| 1,000万円以下 | 2,000円 |
+| 2,000万円以下 | 4,000円 |
+| 3,000万円以下 | 6,000円 |
+| 5,000万円以下 | 10,000円 |
+| 1億円以下 | 20,000円 |
+| 2億円以下 | 40,000円 |
+| 3億円以下 | 60,000円 |
+| 5億円以下 | 100,000円 |
+| 10億円以下 | 150,000円 |
+| 10億円超 | 200,000円 |
 
-```
-入力: taxExcludedAmount (number, 税抜金額)
-出力: { required: boolean, amount: number }
-
-STAMP_BRACKETS = [
-  { min:         0, max:     49999, tax:      0, required: false },
-  { min:     50000, max:   1000000, tax:    200, required: true },
-  { min:   1000001, max:   2000000, tax:    400, required: true },
-  { min:   2000001, max:   3000000, tax:    600, required: true },
-  { min:   3000001, max:   5000000, tax:   1000, required: true },
-  { min:   5000001, max:  10000000, tax:   2000, required: true },
-  { min:  10000001, max:  30000000, tax:   6000, required: true },
-  { min:  30000001, max:  50000000, tax:  10000, required: true },
-  { min:  50000001, max: 100000000, tax:  20000, required: true },
-  { min: 100000001, max: 200000000, tax:  40000, required: true },
-  { min: 200000001, max: 300000000, tax:  60000, required: true },
-  { min: 300000001, max: 500000000, tax: 100000, required: true },
-  { min: 500000001, max:  Infinity, tax: 200000, required: true }
-]
-
-1. FOR EACH bracket IN STAMP_BRACKETS:
-     IF taxExcludedAmount >= bracket.min AND taxExcludedAmount <= bracket.max
-       RETURN { required: bracket.required, amount: bracket.tax }
-```
-
-#### 判定例
-
-| 税抜金額 | 印紙要否 | 印紙税額 | 備考 |
-|---------|---------|---------|------|
-| 30,000 | 不要 | 0 | 5万円未満 |
-| 49,999 | 不要 | 0 | 境界値（5万円未満） |
-| 50,000 | 必要 | 200 | 境界値（5万円以上） |
-| 500,000 | 必要 | 200 | 100万円以下 |
-| 1,000,000 | 必要 | 200 | 境界値（100万円以下） |
-| 1,000,001 | 必要 | 400 | 100万円超 |
-| 5,000,000 | 必要 | 1,000 | 境界値（500万円以下） |
-| 10,000,000 | 必要 | 2,000 | 境界値（1,000万円以下） |
-| 500,000,001 | 必要 | 200,000 | 5億円超 |
+出典: 国税庁 タックスアンサー No.7141 の第17号文書の段（令和8年4月1日現在）。境界値は `pado.calc.test.js` の UT-ST で確かめている。
 
 #### 重要な仕様
 
 - **判定基準は税抜金額**: 消費税額が区分記載されている場合、消費税額を除いた金額で判定する
 - **領収書のみに適用**: 他の帳票種別では収入印紙の判定は行わない
+- **クレジットカード払い**: 信用取引のため金銭の受取書に当たらず非課税。印刷に「クレジットカード利用」と記載する
 - **電子発行の場合**: 電子データとして発行された領収書は印紙税法上の「文書」に該当せず非課税だが、本アプリは印刷利用を前提とするため常に判定を行う
 
 ---
@@ -275,9 +195,11 @@ STAMP_BRACKETS = [
      docType: targetDocType,
      partnerId: sourceDoc.partnerId,
      partnerName: sourceDoc.partnerName,
-     issueDate: today(),
+     issueDate: today(),          // 地域の日付（formatLocalDate）
      status: 'draft',
      sourceDocId: sourceDoc.id,
+     sourceDocType: sourceDoc.docType,
+     sourceDocNumber: sourceDoc.docNumber,
      lines: deepCopy(sourceDoc.lines),
      memo: sourceDoc.memo
    }
@@ -298,8 +220,11 @@ STAMP_BRACKETS = [
        newDoc.description = ''
      'receipt':
        newDoc.description = 'お品代として'
+       newDoc.paymentMethod = sourceDoc.paymentMethod（あれば）
+       印紙の要否と税額は paymentMethod を渡して判定する
 
-4. RETURN newDoc
+4. 税の集計は resolveTaxSettings を通した設定で計算し直す
+5. RETURN newDoc（id・帳票番号は持たない。保存時に採番する）
 ```
 
 #### 変換可能マトリクス
@@ -438,30 +363,27 @@ ERA_TABLE = [
 
 ---
 
-## 9. エクスポートデータバリデーションアルゴリズム
+## 9. インポートデータの検証
 
-### 関数: `validateImportData(data)`
+### 関数: `validateImportData(data, options)`
 
 **ファイル**: `pado.calc.js`
 
-#### アルゴリズム
-
 ```
-入力: data (any)
-出力: { valid: boolean, error?: string }
+入力: data（JSON を読んだ値）, { existingPartnerIds }
+出力: { valid, errors（最大5件）, counts, data（正規化した値） }
 
-1. IF typeof data !== 'object' OR data === null
-     RETURN { valid: false, error: 'JSONオブジェクト形式ではありません' }
-2. IF data.appName !== 'pado'
-     RETURN { valid: false, error: 'このファイルはpado形式ではありません' }
-3. IF !Array.isArray(data.partners)
-     RETURN { valid: false, error: 'partnersフィールドが不正です' }
-4. IF !Array.isArray(data.items)
-     RETURN { valid: false, error: 'itemsフィールドが不正です' }
-5. IF !Array.isArray(data.documents)
-     RETURN { valid: false, error: 'documentsフィールドが不正です' }
-6. RETURN { valid: true }
+1. オブジェクトで、appName === 'pado' であること
+2. partners・items・documents・docSequences は配列で、件数の上限以内
+3. 各レコードをスキーマで検証し、知らない値・型違い・長さ超過・範囲外を拒否する
+     id は英数字と _ - のみ、ステータス・税区分・帳票種別は決まった値のみ、数量は小数2桁まで、単価・金額は整数
+4. ファイルの中で id・取引先コード・品目コードが重なれば拒否する
+5. 帳票の partnerId は、ファイルか既存データにある取引先であること
+6. 設定は company_info・tax_settings・number_format・display_settings だけを受け付ける
+7. 1件でも不正があれば valid = false（何も取り込まない）
 ```
+
+取り込み自体（`script.js` の `importAllData`）は1つのトランザクションで行う。手順は `detailed_design.md` の「インポートの処理」を参照。
 
 ---
 
@@ -498,7 +420,8 @@ ERA_TABLE = [
 入力: str (any)
 出力: エスケープ済み文字列
 
-1. IF typeof str !== 'string' THEN RETURN ''
+1. IF str が null / undefined THEN RETURN ''（数値の 0 は '0' にする）
+   それ以外は String(str) にしてから置換する
 2. 以下の置換を順番に適用:
    '&' → '&amp;'
    '<' → '&lt;'
@@ -511,6 +434,10 @@ ERA_TABLE = [
 ---
 
 ## 12. 日付ユーティリティ
+
+- 「今日」は端末の地域の日付で作る（`formatLocalDate`）。`toISOString()` は UTC なので、日本時間の0時〜9時に前日になる
+- `YYYY-MM-DD` の文字列は `parseDateOnly` で地域の日付として読む（`new Date('YYYY-MM-DD')` は UTC の0時になり、西の地域では前日にずれる）
+- 和暦・年度・月末・日数の加算も同じ読み方で行う。`TZ=America/Los_Angeles` で動かすユニットテスト（UT-TZ）で確かめている
 
 ### 関数: `formatDate(dateStr)`
 
@@ -532,10 +459,9 @@ ERA_TABLE = [
 入力: dateStr (string, "YYYY-MM-DD")
 出力: その月の末日 ("YYYY-MM-DD")
 
-1. date = new Date(dateStr)
-2. date.setMonth(date.getMonth() + 1)
-3. date.setDate(0)
-4. RETURN formatISO(date)
+1. date = parseDateOnly(dateStr)   // 地域の日付として読む
+2. その月の翌月0日（= 末日）を地域の日付で作る
+3. RETURN formatLocalDate(date)
 ```
 
 ### 関数: `addDays(dateStr, days)`
@@ -607,3 +533,4 @@ ERA_TABLE = [
 | `'𠮷野家𠮷'` | 2 | `'𠮷野\n家𠮷'` |
 | `''` | 2 | `''` |
 | `'AB'` | 3 | `'AB'` |
+

@@ -6,16 +6,21 @@
 |-----------|---------|------|--------------|
 | 単体テスト | `pado.calc.test.js` | jsdom | Jest |
 | E2Eテスト | `e2e.test.js` | Docker (node + Puppeteer) | Jest + Puppeteer |
+| セキュリティ・不具合修正のE2E | `security.e2e.test.js` | Docker (node + Puppeteer)。テストごとに新しいブラウザコンテキスト | Jest + Puppeteer |
+| ユースケースE2E | `usecases.e2e.test.js` | Docker (node + Puppeteer) | Jest + Puppeteer |
 
 ### 実行コマンド
 
 ```bash
-# 単体テスト
-npm test
+# 全部（ビルド→ユニット＋E2E→ユースケース。段ごとに期限 TEST_TIMEOUT_SEC、既定900秒）。CI も同じ入口
+bash scripts/test.sh
 
-# E2Eテスト
-docker compose run --rm pado-test
+# 個別に
+docker compose run --rm pado-test npm test               # ユニット＋E2E
+docker compose run --rm pado-test npm run test:usecases  # ユースケース
 ```
+
+E2E の Chrome は `--unsafely-treat-insecure-origin-as-secure=http://pado-app` で起動し、Service Worker と `crypto.subtle`（お知らせの比較）を検証環境でも動かす。`window.open` は `evaluateOnNewDocument` で止め、別タブを残さない。1件の期限は120秒。
 
 ---
 
@@ -73,7 +78,7 @@ docker compose run --rm pado-test
 | UT-DN-009 | 連番100 | `docType='invoice', currentNumber=99` | `'INV-{year}-0100'` |
 | UT-DN-010 | 上限超過 | `docType='invoice', currentNumber=9999` | `throw '帳票番号が上限に達しました'` |
 
-### 2.4 収入印紙税額判定 (`calcStampTax`)
+### 2.4 収入印紙税額判定 (`isRevenueStampRequired` / `getRevenueStampAmount`)
 
 | テストID | テスト名 | 入力(税抜金額) | 期待結果 |
 |---------|---------|--------------|---------|
@@ -81,20 +86,36 @@ docker compose run --rm pado-test
 | UT-ST-002 | 境界値(49,999) | `49999` | `{required: false, amount: 0}` |
 | UT-ST-003 | 境界値(50,000) | `50000` | `{required: true, amount: 200}` |
 | UT-ST-004 | 100万円以下 | `500000` | `{required: true, amount: 200}` |
-| UT-ST-005 | 境界値(1,000,000) | `1000000` | `{required: true, amount: 200}` |
+| UT-ST-005 | 境界値(100万円) | `1000000` | `{required: true, amount: 200}` |
 | UT-ST-006 | 100万円超 | `1000001` | `{required: true, amount: 400}` |
-| UT-ST-007 | 200万円以下 | `2000000` | `{required: true, amount: 400}` |
+| UT-ST-007 | 境界値(200万円) | `2000000` | `{required: true, amount: 400}` |
 | UT-ST-008 | 200万円超 | `2000001` | `{required: true, amount: 600}` |
 | UT-ST-009 | 300万円超 | `3000001` | `{required: true, amount: 1000}` |
 | UT-ST-010 | 500万円超 | `5000001` | `{required: true, amount: 2000}` |
-| UT-ST-011 | 1000万円超 | `10000001` | `{required: true, amount: 6000}` |
-| UT-ST-012 | 3000万円超 | `30000001` | `{required: true, amount: 10000}` |
-| UT-ST-013 | 5000万円超 | `50000001` | `{required: true, amount: 20000}` |
+| UT-ST-011 | 1,000万円超 | `10000001` | `{required: true, amount: 4000}` |
+| UT-ST-012 | 3,000万円超 | `30000001` | `{required: true, amount: 10000}` |
+| UT-ST-013 | 5,000万円超 | `50000001` | `{required: true, amount: 20000}` |
 | UT-ST-014 | 1億円超 | `100000001` | `{required: true, amount: 40000}` |
 | UT-ST-015 | 2億円超 | `200000001` | `{required: true, amount: 60000}` |
 | UT-ST-016 | 3億円超 | `300000001` | `{required: true, amount: 100000}` |
-| UT-ST-017 | 5億円超 | `500000001` | `{required: true, amount: 200000}` |
+| UT-ST-017 | 5億円超 | `500000001` | `{required: true, amount: 150000}` |
 | UT-ST-018 | 金額0 | `0` | `{required: false, amount: 0}` |
+| UT-ST-019 | 境界値(300万円) | `3000000` | `{required: true, amount: 600}` |
+| UT-ST-020 | 境界値(500万円) | `5000000` | `{required: true, amount: 1000}` |
+| UT-ST-021 | 境界値(1,000万円) | `10000000` | `{required: true, amount: 2000}` |
+| UT-ST-022 | 境界値(2,000万円) | `20000000` | `{required: true, amount: 4000}` |
+| UT-ST-023 | 2,000万円超 | `20000001` | `{required: true, amount: 6000}` |
+| UT-ST-024 | 境界値(3,000万円) | `30000000` | `{required: true, amount: 6000}` |
+| UT-ST-025 | 境界値(5,000万円) | `50000000` | `{required: true, amount: 10000}` |
+| UT-ST-026 | 境界値(1億円) | `100000000` | `{required: true, amount: 20000}` |
+| UT-ST-027 | 境界値(2億円) | `200000000` | `{required: true, amount: 40000}` |
+| UT-ST-028 | 境界値(3億円) | `300000000` | `{required: true, amount: 60000}` |
+| UT-ST-029 | 境界値(5億円) | `500000000` | `{required: true, amount: 100000}` |
+| UT-ST-030 | 境界値(10億円) | `1000000000` | `{required: true, amount: 150000}` |
+| UT-ST-031 | 10億円超 | `1000000001` | `{required: true, amount: 200000}` |
+| UT-ST-032 | クレジットカード払い | `60000, 'credit_card'` など | 金額にかかわらず `{required: false, amount: 0}` |
+
+期待値は国税庁 No.7141 の第17号文書の段（令和8年4月1日現在）。
 
 ### 2.5 取引先コード生成 (`generatePartnerCode`)
 
@@ -150,7 +171,7 @@ docker compose run --rm pado-test
 | UT-VD-003 | 発行日未入力でも保存可能 | `{issueDate: '', ...}` | `valid: true` |
 | UT-VD-004 | 明細行が空 | `{lines: [], ...}` | `valid: false, errors に '明細行を1行以上入力してください'` |
 | UT-VD-005 | ステータスが不正 | `{status: 'invalid', ...}` | `valid: false` |
-| UT-VD-006 | 備考が2000文字超 | `{memo: 'あ'.repeat(2001), ...}` | `valid: false` |
+| UT-VD-006 | 備考が2000文字超 | `{notes: 'あ'.repeat(2001), ...}` | `valid: false` |
 | UT-VD-007 | 領収書は明細なしでも保存可能 | `{docType: 'receipt', lines: [], ...}` | `valid: true` |
 | UT-VD-008 | 見積有効期限なしでも保存可能 | `{docType: 'estimate', validUntil: '', ...}` | `valid: true` |
 | UT-VD-009 | 請求書支払期限なしでも保存可能 | `{docType: 'invoice', paymentDue: '', ...}` | `valid: true` |
@@ -204,6 +225,68 @@ docker compose run --rm pado-test
 | UT-IMP-004 | partnersが配列でない | `{appName: 'pado', partners: 'not-array', ...}` | `valid: false` |
 | UT-IMP-005 | itemsが配列でない | `{..., items: 'not-array'}` | `valid: false` |
 | UT-IMP-006 | documentsが配列でない | `{..., documents: 'not-array'}` | `valid: false` |
+| UT-IMP-007 | 要素の欠け | idの無い取引先・nullの要素・空の帳票 | `valid: false`（例外にしない） |
+| UT-IMP-101 | 属性やHTMLを壊す値 | ステータス・数量・表示順・id に HTML / JS | `valid: false` |
+| UT-IMP-102 | 数値の範囲 | 無限大・範囲外・小数の単価・小数3桁の数量 | `valid: false` |
+| UT-IMP-103 | 列挙値 | 帳票種別・ステータス・税区分・支払方法に知らない値 | `valid: false` |
+| UT-IMP-104 | 日付 | 実在しない日付・形式違い | `valid: false`（空は可） |
+| UT-IMP-105 | 文字数 | 備考2001文字 | `valid: false` |
+| UT-IMP-106 | ファイル内の重複 | 同じ id・取引先コード・品目コード | `valid: false` |
+| UT-IMP-107 | 取引先の参照 | ファイルにも既存にも無い partnerId | `valid: false`（既存にあれば `valid: true`） |
+| UT-IMP-108 | 設定 | 知らない設定のキー・壊れた表示設定・巨大な桁数 | `valid: false` |
+| UT-IMP-109 | 連番 | `docSequences` | 検証して `data.docSequences` で返す |
+| UT-IMP-110 | 知らない項目 | 未知のキー・`__proto__` | 落として既知の項目だけ返す |
+| UT-IMP-111 | エラーの数 | 不正な行が多数 | 先頭の5件まで、場所の分かる文で返す |
+| UT-IMP-112 | 件数の上限 | 上限を超える配列 | `valid: false` |
+| UT-IMP-113 | ファイルの大きさ | 50MB超 | `checkImportFileSize` がエラー文を返す |
+| UT-IMP-114 | 取引先コードの無い取引先 | `partnerCode` 無し | `valid: true`（取り込み時に採番） |
+
+### 2.13.1 明細金額 (`calcLineAmount`)
+
+| テストID | 入力（数量 × 単価） | 期待結果 |
+|---------|-----------------|---------|
+| UT-LA-001 | 0.29 × 100 | 29 |
+| UT-LA-002 | 1.15 × 100 | 115 |
+| UT-LA-003 | 2.01 × 300 | 603 |
+| UT-LA-004 | 0.07 × 100 | 7 |
+| UT-LA-005 | 1.5 × 333 | 499 |
+| UT-LA-006 | 99999.99 × 1000000 | 99999990000 |
+
+### 2.13.2 端数処理と適格請求書 (`calculateTaxSummary` / `resolveTaxSettings`)
+
+| テストID | テスト名 | 期待結果 |
+|---------|---------|---------|
+| UT-RND-001 | calcMethod 未設定 | 税率ごとに合計して1回だけ丸める |
+| UT-RND-002 | 登録番号あり＋per_line | 税率ごとに1回で計算する |
+| UT-RND-003 | 登録番号なし＋per_line | 行ごとに丸める |
+| UT-RND-004 | 切り上げ・四捨五入 | 浮動小数の誤差で1円ずれない |
+| UT-RND-005 | 税率0% | 0%で計算する（10%にしない） |
+| UT-RND-006 | 10%と8%の混在 | 税率ごとに区分して、それぞれ1回丸める |
+
+### 2.13.3 そのほかの修正
+
+| テストID | テスト名 | 期待結果 |
+|---------|---------|---------|
+| UT-STS-001 | ステータスの選択肢 | 画面の選択肢（受領済・無効を含む）はすべて保存できる |
+| UT-STS-002 | 旧版のステータス | paid / cancelled も通り、表示名がある |
+| UT-VDN-001 | 明細の単価 | 整数でなければ不正 |
+| UT-VDN-002 | 明細の数量・単価 | 有限の数でなければ不正 |
+| UT-VIN-001 | 品目の単価 | 有限の数でなければ不正 |
+| UT-DNX-001 | 区切り文字「なし」 | 空文字で番号に反映する |
+| UT-DNX-002 | 巨大・不正な桁数 | 例外にせず1〜8桁に収める |
+| UT-DNX-003 | 文字列でないコード | 取引先・品目コードを採番できる |
+| UT-DNX-004 | 連番の作り直し | 帳票番号から作り、既存の連番より小さくしない |
+| UT-ESCX-001 | `escapeHtml(0)`・`escapeHtml(false)` | `'0'`・`'false'` |
+| UT-DS-001 | 壊れた表示設定 | 既定値に戻す |
+| UT-DS-002 | 正しい表示設定 | そのまま（未知の帳票種別は落とす） |
+| UT-DATE-001 | `parseDateOnly`・`isValidDateString` | 実在する `YYYY-MM-DD` だけを日付にする |
+| UT-DATE-002 | `formatLocalDate` | 地域の年月日 |
+| UT-DATE-003 | 発行日が空・不正 | 年度は `null`（NaN にしない） |
+| UT-TZ-001 | `TZ=America/Los_Angeles` | 年度・和暦・日付書式・月末・日数加算が前日にならない |
+| UT-TZ-002 | `TZ=Asia/Tokyo` の0時台 | 変換した帳票の発行日・有効期限が当日基準 |
+| UT-SMP-001 | サンプルの取引先 | 画面の検証（ふりがなはひらがな等）に通る |
+| UT-SMP-002 | サンプルの品目・帳票 | 画面の検証に通る |
+| UT-SMP-003 | サンプル全体 | インポートの検証に通る |
 
 ### 2.14 帳票変換可否判定 (`getConversionTargets`)
 
@@ -277,7 +360,7 @@ docker compose run --rm pado-test
 | E2E-INIT-001 | アプリ読み込み | ページアクセス | タイトル「パド帳票管理」が表示される |
 | E2E-INIT-002 | 初期タブ | ページアクセス | 帳票タブがアクティブ |
 | E2E-INIT-003 | サブタブ表示 | 帳票タブ表示 | 7種の帳票サブタブが表示される |
-| E2E-INIT-004 | バージョン表示 | ページアクセス | 右上にバージョン情報が表示される |
+| E2E-INIT-004 | バージョン表示 | ページアクセス | 右上に `Build: ビルド日時` が表示される |
 | E2E-INIT-005 | 起動時スピナー | ページアクセス直後 | ローディングスピナーが表示され、初期化完了後に消失する |
 | E2E-INIT-006 | 起動時間計測 | ページアクセス | コンソールに `[Pado] init: XXX ms` が出力される |
 
@@ -333,6 +416,7 @@ docker compose run --rm pado-test
 | E2E-DOC-014 | 混合税率帳票 | 10%と8%の品目を含む帳票を保存→再表示 | 税率設定が維持されている |
 | E2E-DOC-015 | 数量0の明細行 | 数量0・単価有の明細行を入力 | 金額が0になる |
 | E2E-DOC-016 | 単価0の明細行 | 数量有・単価0の明細行を入力 | 金額が0になる |
+| E2E-DOC-017 | 空入力の保存 | 見積書・発注書・請求書・納品書・売上伝票・仕入伝票で、何も入力せずに保存（旧 `e2e-empty-save.spec.js`） | 保存でき、一覧に1件増える。作った帳票は削除して片付ける |
 
 ### 3.5 帳票変換
 
@@ -376,10 +460,10 @@ docker compose run --rm pado-test
 | E2E-DIO-001 | エクスポート | データ投入→エクスポートボタン | JSONファイルがダウンロードされる |
 | E2E-DIO-002 | インポート | エクスポートファイルをインポート | データが復元される |
 | E2E-DIO-003 | 不正ファイルインポート | 不正JSONをインポート | エラーメッセージが表示される |
-| E2E-DIO-004 | 全データ削除 | 全データ削除→確認 | 全ストアがクリアされる |
-| E2E-DIO-005 | サンプルデータ | サンプルデータ読み込み | サンプルの取引先・品目・帳票が登録される |
+| E2E-DIO-004 | 全データ削除 | 全データ削除→確認→再読込 | 全ストアがクリアされ、サンプルが戻らない（片付けで画面からサンプルを取り込み直す） |
+| E2E-DIO-005 | サンプルデータ | 設定タブの「サンプルインポート」 | サンプルの取引先・品目・帳票が登録される |
 | E2E-DIO-006 | エクスポートファイル検証 | エクスポートデータのJSON構造確認 | partners/items/documents配列と必須フィールドが存在する |
-| E2E-DIO-007 | インポートマージ動作 | 重複IDを含むデータをインポート | 既存レコードが上書きマージされる |
+| E2E-DIO-007 | インポートマージ動作 | 重複IDを含むデータをインポート | 既存レコードは上書きされない（同一IDはスキップ） |
 
 ### 3.9 印刷
 
@@ -403,6 +487,40 @@ docker compose run --rm pado-test
 |---------|---------|------|---------|
 | E2E-PWA-001 | Service Worker登録 | ページアクセス | Service Worker が登録される |
 | E2E-PWA-002 | マニフェスト確認 | ページアクセス | manifest.json が正しく参照される |
+
+### 3.12 セキュリティ・不具合修正（`security.e2e.test.js`）
+
+| テストID | テスト名 | 期待結果 |
+|---------|---------|---------|
+| SEC-001 | 悪意あるJSONのインポート | id・ステータス・数量・表示順・桁数に HTML / JS を入れたファイルを拒否し、DB は変わらず、スクリプトは動かない |
+| SEC-002 | 1件だけ不正なファイル | 全体を拒否し、正常な行も書き込まない |
+| SEC-003 | 壊れた表示設定のファイル | 拒否し、再読込しても起動できる |
+| SEC-004 | 既に壊れた設定が DB にある | 起動し、設定タブ・全削除が使える |
+| SEC-005 | 名前に引用符・HTMLを含む取引先・品目 | 文字として表示され、削除もできる |
+| SEC-006 | CSP の下で一通り操作 | 違反が出ず、`[onclick]` を持つ要素が無い |
+| SEC-007 | ほかのページ（manual・promotion・notify・usecases_showcase） | CSP 違反が出ない |
+| SEC-010 | 応答ヘッダー | 各ファイルに `vercel.json` と同じセキュリティヘッダーが付く |
+| SEC-011 | テストのファイル | 配信しない（404） |
+| BUG-001 | 保存の連打 | 帳票が1件だけ作られる |
+| BUG-002 | 受領済・無効 | 保存でき、一覧に表示名が出る |
+| BUG-003 | 変換して保存 | 変換元の情報が残り、変換元の childDocIds に入る |
+| BUG-004 | エクスポート→全削除→インポート→新規作成 | 帳票番号が重ならない（実際にダウンロードしたファイルを使う） |
+| BUG-005 | 全データ削除の後 | 再読込してもサンプルが戻らず、設定欄も空 |
+| BUG-006 | 数量0.29×単価100・数量0 | 29円。数量0は再編集しても0 |
+| BUG-007 | 品目の単価が負・小数 | 保存しない |
+| BUG-008 | サンプルの取引先 | そのまま編集・保存できる |
+| BUG-009 | Service Worker | お知らせ（クエリ付き）とサンプルをキャッシュに入れない |
+| BUG-010 | 発行日が空 | 帳票番号に NaN が入らない |
+| BUG-011 | 複製・変換で開いたエディタ | 番号欄は「(自動採番)」、変換元の文言は「作成されます」 |
+| BUG-012 | 既存と同じ取引先コード | 取り込め、コードは振り直されて重ならない |
+| BUG-013 | 確認の間に別タブで取引先を削除 | インポートは何も書き込まず失敗する |
+| BUG-014 | クレジットカード払いの領収書 | 印紙の案内を出さず、印刷に「クレジットカード利用」と書く |
+| BUG-015 | 登録番号あり＋「明細行ごと」 | 税率ごとに1回の端数処理になり、設定で「明細行ごと」を選べない |
+| BUG-016 | 区切り文字「なし」 | 保存した帳票番号に区切りが入らない |
+| BUG-017 | 日本時間の0時台に新規作成 | 発行日・有効期限が当日基準 |
+| BUG-018 | 同じ発行日の帳票 | 帳票番号の新しい順に並ぶ |
+| BUG-019 | 領収書の印紙税 | 税抜1,500万円で4,000円 |
+| BUG-020 | 同じ id のインポート | 既存を上書きしない |
 
 ---
 
