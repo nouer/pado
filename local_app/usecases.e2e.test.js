@@ -334,7 +334,9 @@ describe('Usecase E2E Test: Pado App', () => {
         await page.waitForSelector('#setting-rounding', { timeout: 5000, polling: 100 });
 
         await page.select('#setting-rounding', 'floor');
-        await page.select('#setting-calc-method', 'per_line');
+        // UC1-01 で登録番号を設定したので、適格請求書の決まり（税率ごとに1回の端数処理）により「明細行ごと」は選べない
+        expect(await page.$eval('#setting-calc-method option[value="per_line"]', el => el.disabled)).toBe(true);
+        await page.select('#setting-calc-method', 'per_total');
 
         await page.click('#btn-save-tax');
         await waitForUI();
@@ -346,7 +348,7 @@ describe('Usecase E2E Test: Pado App', () => {
         const rounding = await page.$eval('#setting-rounding', el => el.value);
         expect(rounding).toBe('floor');
         const calcMethod = await page.$eval('#setting-calc-method', el => el.value);
-        expect(calcMethod).toBe('per_line');
+        expect(calcMethod).toBe('per_total');
     });
 
     test('UC1-03: 表示設定を保存する', async () => {
@@ -1191,14 +1193,13 @@ describe('Usecase E2E Test: Pado App', () => {
             }
         }
         expect(targetBtn).not.toBeNull();
-        await targetBtn.click();
+        // 前の操作のトースト（「保存しました」など）で通らないよう、文言を消してから押す
+        await page.evaluate(() => { document.getElementById('toast-text').textContent = ''; });
+        await targetBtn.evaluate(el => el.click());
         await waitForToast();
 
         // 使用中エラーが表示される（確認ダイアログではなくトースト）
-        const toastText = await page.evaluate(() => {
-            const toast = document.querySelector('.toast');
-            return toast ? toast.textContent : '';
-        });
+        const toastText = await page.$eval('#toast-text', el => el.textContent);
         expect(toastText).toContain('使用されているため削除できません');
 
         // 取引先数は変わらない

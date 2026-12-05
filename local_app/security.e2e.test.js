@@ -1,0 +1,756 @@
+/**
+ * security.e2e.test.js - インポート検証・描画の安全化・配信ヘッダー・不具合修正の E2E テスト
+ * 各テストは新しいブラウザコンテキスト（IndexedDB・Service Worker が空）で動かす。
+ * 本番の HTML のまま動かし、テストの側で要素を足さない。
+ *
+ * 仕様トレーサビリティ: docs/test_specification.md（3.12 セキュリティ・不具合修正）
+ */
+const puppeteer = require('puppeteer');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+
+const BASE_URL = `http://${process.env.E2E_APP_HOST || 'pado-app'}:80`;
+const VERCEL_JSON = JSON.parse(fs.readFileSync(path.join(__dirname, 'vercel.json'), 'utf-8'));
+const EXPECTED_HEADERS = Object.fromEntries(VERCEL_JSON.headers[0].headers.map(h => [h.key.toLowerCase(), h.value]));
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pado-sec-'));
+const STORES = ['partners', 'items', 'documents', 'doc_sequences', 'app_settings'];
+
+function writeTmp(name, content) {
+    const file = path.join(TMP_DIR, name);
+    fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+    return file;
+}
+
+function httpGet(url) {
+    return new Promise((resolve, reject) => {
+        const req = http.get(url, { timeout: 15000 }, (res) => {
+            res.resume();
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
+        });
+        req.on('timeout', () => req.destroy(new Error('timeout')));
+        req.on('error', reject);
+    });
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+describe('セキュリティ・不具合修正 E2E', () => {
+    let browser;
+    let context;
+    let page;
+    let pageErrors;
+    let cspViolations;
+
+    jest.setTimeout(120000);
+
+    beforeAll(async () => {
+        browser = await puppeteer.launch({
+            headless: 'new',
+            timeout: 60000,
+            protocolTimeout: 90000,
+            args: [
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-gpu',
+                `--unsafely-treat-insecure-origin-as-secure=${BASE_URL}`
+            ]
+        });
+    }, 90000);
+
+    afterAll(async () => {
+        if (browser) await browser.close();
+        try { fs.rmSync(TMP_DIR, { recursive: true, force: true }); } catch (e) { /* 無視 */ }
+    });
+
+    afterEach(async () => {
+        // 閉じるときの失敗（ブラウザ側で既に破棄済みなど）で次のテストを落とさない
+        if (context) await context.close().catch(e => console.warn('context.close:', e.message));
+        context = null;
+    });
+
+    /**
+     * 新しいコンテキストでアプリを開く。お知らせ（notify.html）は既定で止める（トーストを奪うため）。
+     * @param {object} [opts]
+     * @param {string} [opts.url]
+     * @param {boolean} [opts.allowNotify]
+     * @param {Function} [opts.beforeLoad] - page を受け取り、goto の前に呼ぶ
+     */
+    async function openFreshPage({ url = BASE_URL, allowNotify = false, beforeLoad } = {}) {
+        // 直前のコンテキストの破棄（Service Worker の停止）と重なると一度だけ失敗することがあるので、1回だけやり直す
+        context = await browser.createIncognitoBrowserContext()
+            .catch(async () => { await sleep(500); return browser.createIncognitoBrowserContext(); });
+        page = await context.newPage();
+        page.setDefaultTimeout(20000);
+        await page.setViewport({ width: 1280, height: 900 });
+        pageErrors = [];
+        cspViolations = [];
+        page.on('pageerror', e => pageErrors.push(e.message));
+        page.on('console', msg => {
+            const text = msg.text();
+            if (/Content Security Policy|Refused to (execute|load|apply)/i.test(text)) cspViolations.push(text);
+        });
+        page._dialogAnswers = [];
+        page.on('dialog', async d => {
+            const answer = page._dialogAnswers.shift();
+            if (answer === undefined) await d.dismiss();
+            else await d.accept(answer);
+        });
+        if (!allowNotify) {
+            await page.setRequestInterception(true);
+            page.on('request', req => {
+                if (new URL(req.url()).pathname === '/notify.html') req.abort();
+                else req.continue();
+            });
+        }
+        await page.evaluateOnNewDocument(() => {
+            window.__x = [];
+            window.__csp = [];
+            window.__printed = 0;
+            document.addEventListener('securitypolicyviolation', e => {
+                window.__csp.push(`${e.violatedDirective} ${e.blockedURI}`);
+            });
+            // 印刷ダイアログ・別タブで止まらないようにする（アプリの関数は差し替えない）
+            window.print = () => { window.__printed++; };
+            window.open = () => null;
+        });
+        if (beforeLoad) await beforeLoad(page);
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        if (url === BASE_URL) await waitReady();
+    }
+
+    async function waitReady() {
+        await page.waitForFunction(() => document.body && document.body.dataset.appReady === 'true', { timeout: 30000, polling: 100 });
+    }
+
+    async function reload() {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitReady();
+    }
+
+    /** JS の click()。実マウスのクリックは、残ったトーストや固定ヘッダーに当たることがある */
+    const click = (selector) => page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) throw new Error('要素がありません: ' + sel);
+        el.click();
+    }, selector);
+
+    const clickTab = async (tab) => {
+        await page.evaluate(t => document.querySelector(`#main-tab-nav .tab-btn[data-tab="${t}"]`).click(), tab);
+        await page.waitForFunction(t => document.getElementById(`tab-${t}`).classList.contains('active'), { polling: 100 }, tab);
+    };
+
+    const clickSubTab = async (docType) => {
+        await clickTab('documents');
+        await page.evaluate(t => document.querySelector(`#doc-sub-tab-nav .sub-tab-btn[data-doc-type="${t}"]`).click(), docType);
+        await page.waitForFunction(t => document.querySelector(`#doc-sub-tab-nav .sub-tab-btn[data-doc-type="${t}"]`).classList.contains('active'), { polling: 100 }, docType);
+    };
+
+    /** これから出るトーストを待つために、今のトーストの文言を消しておく */
+    const resetToast = () => page.evaluate(() => { document.getElementById('toast-text').textContent = ''; });
+
+    const waitToast = (pattern) => page.waitForFunction(
+        (src) => new RegExp(src).test(document.getElementById('toast-text').textContent),
+        { timeout: 30000, polling: 100 }, pattern.source || pattern
+    );
+
+    const toastText = () => page.$eval('#toast-text', el => el.textContent);
+
+    /** DB を直接読む（アプリの関数は使わない） */
+    const dbAll = (store) => page.evaluate((s) => new Promise((resolve, reject) => {
+        const r = indexedDB.open('PadoDB');
+        r.onsuccess = () => {
+            const q = r.result.transaction(s, 'readonly').objectStore(s).getAll();
+            q.onsuccess = () => { r.result.close(); resolve(q.result); };
+            q.onerror = () => reject(q.error);
+        };
+        r.onerror = () => reject(r.error);
+    }), store);
+
+    const dbCounts = async () => {
+        const out = {};
+        for (const s of STORES) out[s] = (await dbAll(s)).length;
+        return out;
+    };
+
+    /** DB に直接書く（壊れた既存データの再現用） */
+    const dbPut = (store, records) => page.evaluate((s, recs) => new Promise((resolve, reject) => {
+        const r = indexedDB.open('PadoDB');
+        r.onsuccess = () => {
+            const tx = r.result.transaction(s, 'readwrite');
+            recs.forEach(rec => tx.objectStore(s).put(rec));
+            tx.oncomplete = () => { r.result.close(); resolve(); };
+            tx.onerror = () => reject(tx.error);
+        };
+        r.onerror = () => reject(r.error);
+    }), store, records);
+
+    const dbDelete = (store, id) => page.evaluate((s, key) => new Promise((resolve, reject) => {
+        const r = indexedDB.open('PadoDB');
+        r.onsuccess = () => {
+            const tx = r.result.transaction(s, 'readwrite');
+            tx.objectStore(s).delete(key);
+            tx.oncomplete = () => { r.result.close(); resolve(); };
+            tx.onerror = () => reject(tx.error);
+        };
+        r.onerror = () => reject(r.error);
+    }), store, id);
+
+    /** 確認ダイアログ（アプリ内のもの）で OK / キャンセル */
+    const waitConfirm = () => page.waitForFunction(() => document.getElementById('confirm-dialog').style.display === 'flex', { polling: 100 });
+    const confirmOk = async () => { await waitConfirm(); await click('#btn-confirm-ok'); };
+
+    /** ファイルを選んで取り込む。expectConfirm なら確認ダイアログで OK を押す */
+    async function importJson(obj, { expectConfirm = true } = {}) {
+        await clickTab('settings');
+        await resetToast();
+        const file = writeTmp(`import-${Date.now()}-${Math.random().toString(36).slice(2)}.json`, obj);
+        const input = await page.$('#import-file');
+        await input.uploadFile(file);
+        if (expectConfirm) {
+            await confirmOk();
+            await waitToast(/インポート/);
+        } else {
+            await waitToast(/インポート/);
+        }
+        return toastText();
+    }
+
+    /** 新しい帳票のエディタを開き、1行目を入れる */
+    async function openNewDoc(docType, { name = 'テスト品目', qty = '1', price = '1000', lines } = {}) {
+        await clickSubTab(docType);
+        await click('#btn-new-doc');
+        await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
+        await page.waitForFunction(() => document.getElementById('doc-number').value === '(自動採番)', { polling: 100 });
+        const rows = lines || [{ name, qty, price }];
+        for (let i = 0; i < rows.length; i++) {
+            if (i > 0) await click('#btn-add-line');
+            await page.evaluate((idx, row) => {
+                const tr = document.querySelectorAll('#line-items-body tr')[idx];
+                const set = (sel, v) => {
+                    const el = tr.querySelector(sel);
+                    el.value = v;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                };
+                set('.line-name', row.name || 'テスト品目');
+                set('.line-qty', row.qty || '1');
+                set('.line-price', row.price || '1000');
+                if (row.tax) set('.line-tax', row.tax);
+            }, i, rows[i]);
+        }
+    }
+
+    async function saveDoc() {
+        await resetToast();
+        await click('#btn-save-doc');
+        await waitToast(/保存/);
+        return toastText();
+    }
+
+    const docsOf = async (docType) => (await dbAll('documents')).filter(d => d.docType === docType);
+
+    const validPartner = (over = {}) => ({ id: 'p-sec', partnerCode: 'P8001', name: '検証用取引先', partnerType: 'customer', ...over });
+    const validDoc = (over = {}) => ({
+        id: 'd-sec', docType: 'estimate', docNumber: 'QT-2026-9001', status: 'draft', issueDate: '2026-05-01',
+        partnerId: 'p-sec', partnerSnapshot: { name: '検証用取引先', honorific: '御中' },
+        lineItems: [{ id: 'l1', sortOrder: 1, name: '作業', description: '', quantity: 1, unit: '式', unitPrice: 1000, taxRateType: 'standard', amount: 1000 }],
+        taxSummary: { subtotal: 1000, taxDetails: [{ rateType: 'standard', rate: 0.1, taxableAmount: 1000, taxAmount: 100 }], totalTax: 100, total: 1100 },
+        notes: '', internalMemo: '', childDocIds: [], ...over
+    });
+
+    // ============================================================
+    // インポートの検証
+    // ============================================================
+    test('SEC-001: 悪意あるJSON（id・ステータス・数量・表示順・桁数に HTML / JS）は拒否され、DB は変わらず、スクリプトは動かない', async () => {
+        await openFreshPage();
+        const before = await dbCounts();
+        const evil = {
+            appName: 'pado',
+            partners: [{ id: "p1');__x.push('pid');('", partnerCode: 'P9001', name: 'onclick', partnerType: 'customer' }],
+            items: [{ id: 'i-evil', itemCode: 'I9001', name: '品目', taxRateType: 'standard', sortOrder: '<img src=x onerror=__x.push("sort")>' }],
+            documents: [{
+                id: 'd-evil', docType: 'estimate', docNumber: 'QT-EVIL', status: '"><img src=x onerror=__x.push("status")>',
+                issueDate: '2026-05-01', lineItems: [{ id: 'l1', name: 'a', quantity: '<img src=x onerror=__x.push("qty")>', unitPrice: 1, taxRateType: 'standard', amount: 1 }]
+            }],
+            settings: { number_format: { estimate: { prefix: 'QT', separator: '-', includeYear: true, digits: 1e9 } } }
+        };
+        const msg = await importJson(evil, { expectConfirm: false });
+        expect(msg).toMatch(/インポートに失敗しました/);
+        expect(await dbCounts()).toEqual(before);
+        await clickSubTab('estimate');
+        await sleep(300);
+        expect(await page.evaluate(() => window.__x)).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('SEC-002: 1件だけ不正なファイルは全体を拒否し、正常な行も書き込まない', async () => {
+        await openFreshPage();
+        const before = await dbCounts();
+        const msg = await importJson({
+            appName: 'pado',
+            partners: [validPartner()],
+            documents: [validDoc(), validDoc({ id: 'd-bad', lineItems: [{ quantity: 1, unitPrice: 100.5 }] })]
+        }, { expectConfirm: false });
+        expect(msg).toMatch(/インポートに失敗しました/);
+        expect(await dbCounts()).toEqual(before);
+    });
+
+    test('SEC-003: 壊れた表示設定・連番の桁数を持つファイルは拒否され、再読込しても起動できる', async () => {
+        await openFreshPage();
+        const msg = await importJson({
+            appName: 'pado',
+            settings: { display_settings: { defaultDocType: '"]x', hiddenDocTypes: 'estimate' } }
+        }, { expectConfirm: false });
+        expect(msg).toMatch(/インポートに失敗しました/);
+        await reload();
+        expect(await page.$$eval('.doc-card', els => els.length)).toBeGreaterThan(0);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('SEC-004: 既に壊れた設定が DB にあっても起動し、設定タブ・エクスポート・全削除が使える', async () => {
+        await openFreshPage();
+        await dbPut('app_settings', [
+            { id: 'display_settings', value: { defaultDocType: '"]x', hiddenDocTypes: 'estimate', estimateValidDays: 'x' } },
+            { id: 'number_format', value: { estimate: { digits: 1e9, separator: 5 } } }
+        ]);
+        await reload();
+        expect(await page.$$eval('.doc-card', els => els.length)).toBeGreaterThan(0);
+        await clickTab('settings');
+        await page.waitForFunction(() => document.querySelectorAll('#number-format-settings .number-format-item').length === 7, { polling: 100 });
+        await click('#btn-delete-all');
+        await confirmOk();
+        await waitToast(/削除しました/);
+        expect((await dbCounts()).documents).toBe(0);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('SEC-005: 名前に引用符・HTMLを含む取引先・品目は文字として表示され、削除もできる', async () => {
+        await openFreshPage();
+        const evilName = `O'Brien ');__x.push('name');// <b>"太字"</b>`;
+        await importJson({
+            appName: 'pado',
+            partners: [validPartner({ name: evilName })],
+            items: [{ id: 'i-sec', itemCode: 'I8001', name: evilName, taxRateType: 'standard', defaultUnitPrice: 100 }]
+        });
+        await clickTab('partners');
+        await page.waitForFunction(n => document.getElementById('partner-list').textContent.includes(n), { polling: 100 }, evilName);
+        expect(await page.$$eval('#partner-list b', els => els.length)).toBe(0);
+        // 取引先の削除
+        await page.evaluate(n => {
+            const card = [...document.querySelectorAll('.partner-card')].find(c => c.textContent.includes(n));
+            card.querySelector('.btn-danger').click();
+        }, evilName);
+        await confirmOk();
+        await page.waitForFunction(n => !document.getElementById('partner-list').textContent.includes(n), { polling: 100 }, evilName);
+        // 品目の削除
+        await clickTab('items');
+        await page.waitForFunction(n => document.getElementById('item-table-body').textContent.includes(n), { polling: 100 }, evilName);
+        await page.evaluate(n => {
+            const row = [...document.querySelectorAll('#item-table-body tr')].find(r => r.textContent.includes(n));
+            row.querySelector('.btn-danger').click();
+        }, evilName);
+        await confirmOk();
+        await page.waitForFunction(n => !document.getElementById('item-table-body').textContent.includes(n), { polling: 100 }, evilName);
+        expect((await dbAll('partners')).some(p => p.id === 'p-sec')).toBe(false);
+        expect((await dbAll('items')).some(i => i.id === 'i-sec')).toBe(false);
+        expect(await page.evaluate(() => window.__x)).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('SEC-006: CSP の下でアプリを一通り操作しても違反が出ない（インラインの onclick が無い）', async () => {
+        await openFreshPage();
+        await clickSubTab('estimate');
+        await page.waitForSelector('.doc-card');
+        // 詳細 → 閉じる
+        await click('.doc-card .doc-card-actions .btn-secondary');
+        await page.waitForFunction(() => document.getElementById('doc-detail-overlay').style.display !== 'none', { polling: 100 });
+        await click('#btn-detail-close');
+        // 編集 → 行を足して消す → キャンセル
+        await click('.doc-card .doc-card-actions .btn-outline-primary');
+        await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
+        await click('#btn-add-line');
+        const rows = await page.$$eval('#line-items-body tr', els => els.length);
+        await click('#line-items-body tr:last-child .btn-remove-line');
+        expect(await page.$$eval('#line-items-body tr', els => els.length)).toBe(rows - 1);
+        await click('#btn-cancel-doc');
+        // 印刷
+        await page.evaluate(() => [...document.querySelectorAll('.doc-card .doc-card-actions button')].find(b => b.textContent === '印刷').click());
+        await page.waitForFunction(() => window.__printed > 0, { polling: 100 });
+        // 変換（prompt で 1 番を選ぶ）→ キャンセル
+        page._dialogAnswers.push('1');
+        await page.evaluate(() => [...document.querySelectorAll('.doc-card .doc-card-actions button')].find(b => b.textContent === '変換').click());
+        await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
+        await click('#btn-cancel-doc');
+        // 取引先・品目の詳細と編集
+        await clickTab('partners');
+        await click('.partner-card-actions .btn-secondary');
+        await page.waitForFunction(() => document.getElementById('partner-detail-overlay').style.display !== 'none', { polling: 100 });
+        await click('#btn-partner-detail-edit');
+        await page.waitForFunction(() => document.getElementById('partner-form-overlay').style.display === 'flex', { polling: 100 });
+        await click('#btn-cancel-partner');
+        await clickTab('items');
+        await click('#item-table-body .btn-secondary');
+        await page.waitForFunction(() => document.getElementById('item-detail-overlay').style.display !== 'none', { polling: 100 });
+        await click('#btn-item-detail-edit');
+        await page.waitForFunction(() => document.getElementById('item-form-overlay').style.display === 'flex', { polling: 100 });
+        await click('#btn-cancel-item');
+        expect(await page.$$eval('[onclick]', els => els.length)).toBe(0);
+        expect(await page.evaluate(() => window.__csp)).toEqual([]);
+        expect(cspViolations).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test.each(['/manual.html', '/promotion.html', '/notify.html', '/usecases_showcase.html'])('SEC-007: %s も CSP 違反なく表示できる', async (p) => {
+        await openFreshPage({ url: `${BASE_URL}${p}`, allowNotify: true });
+        await page.waitForFunction(() => document.readyState === 'complete', { polling: 100 });
+        expect(await page.evaluate(() => window.__csp)).toEqual([]);
+        expect(cspViolations).toEqual([]);
+    });
+
+    // ============================================================
+    // 配信のヘッダー
+    // ============================================================
+    test.each(['/', '/index.html', '/script.js', '/style.css', '/manifest.json', '/notify.html', '/sw.js'])('SEC-010: %s にセキュリティヘッダーが付く（vercel.json と同じ値）', async (p) => {
+        const res = await httpGet(`${BASE_URL}${p}`);
+        expect(res.status).toBe(200);
+        for (const [key, value] of Object.entries(EXPECTED_HEADERS)) {
+            expect(res.headers[key]).toBe(value);
+        }
+    });
+
+    test('SEC-011: テストのファイルは配信しない', async () => {
+        for (const f of ['/pado.calc.test.js', '/e2e.test.js', '/usecases.e2e.test.js', '/security.e2e.test.js', '/e2e-empty-save.spec.js']) {
+            expect({ f, status: (await httpGet(`${BASE_URL}${f}`)).status }).toEqual({ f, status: 404 });
+        }
+    });
+
+    // ============================================================
+    // 不具合修正
+    // ============================================================
+    test('BUG-001: 帳票の保存を連打しても1件だけ作られる', async () => {
+        await openFreshPage();
+        const before = (await docsOf('estimate')).length;
+        await openNewDoc('estimate');
+        await resetToast();
+        await page.evaluate(() => {
+            const btn = document.getElementById('btn-save-doc');
+            btn.click(); btn.click(); btn.click();
+        });
+        await waitToast(/保存しました/);
+        await sleep(800);
+        expect((await docsOf('estimate')).length).toBe(before + 1);
+    });
+
+    test('BUG-002: 画面で選べる「受領済」「無効」で保存でき、一覧に表示名が出る', async () => {
+        await openFreshPage();
+        await openNewDoc('invoice', { name: '受領済の請求' });
+        await page.select('#doc-status', 'accepted');
+        expect(await saveDoc()).toBe('保存しました');
+        const doc = (await docsOf('invoice')).find(d => (d.lineItems || [])[0]?.name === '受領済の請求');
+        expect(doc.status).toBe('accepted');
+        await page.waitForFunction(n => [...document.querySelectorAll('.doc-card')].some(c => c.textContent.includes(n) && c.textContent.includes('受領済')), { polling: 100 }, doc.docNumber);
+        await page.evaluate(id => document.querySelector(`.doc-card[data-id="${id}"] .btn-outline-primary`).click(), doc.id);
+        await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
+        await page.select('#doc-status', 'void');
+        expect(await saveDoc()).toBe('保存しました');
+        expect((await dbAll('documents')).find(d => d.id === doc.id).status).toBe('void');
+    });
+
+    test('BUG-003: 変換して保存すると、変換元の情報が残り、変換元の childDocIds に入る', async () => {
+        await openFreshPage();
+        await clickSubTab('estimate');
+        const src = (await docsOf('estimate')).find(d => d.id === 'doc-003') || (await docsOf('estimate'))[0];
+        page._dialogAnswers.push('1'); // 1 = 請求書
+        await page.evaluate(id => [...document.querySelectorAll(`.doc-card[data-id="${id}"] button`)].find(b => b.textContent === '変換').click(), src.id);
+        await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
+        await page.waitForFunction(() => /から作成されます/.test(document.getElementById('doc-source-link').textContent), { polling: 100 });
+        const before = new Set((await docsOf('invoice')).map(d => d.id));
+        expect(await saveDoc()).toBe('保存しました');
+        const created = (await docsOf('invoice')).find(d => !before.has(d.id));
+        expect(created.sourceDocId).toBe(src.id);
+        expect(created.sourceDocType).toBe('estimate');
+        expect(created.sourceDocNumber).toBe(src.docNumber);
+        const parent = (await dbAll('documents')).find(d => d.id === src.id);
+        expect(parent.childDocIds).toContain(created.id);
+    });
+
+    test('BUG-004: エクスポート→全削除→インポート→新規作成で、帳票番号が重ならない', async () => {
+        await openFreshPage();
+        const downloadDir = fs.mkdtempSync(path.join(TMP_DIR, 'dl-'));
+        const client = await page.target().createCDPSession();
+        await client.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir });
+        // 今年度の請求書を2件作る
+        await openNewDoc('invoice', { name: '往復1' });
+        await saveDoc();
+        await openNewDoc('invoice', { name: '往復2' });
+        await saveDoc();
+        const numbersBefore = (await docsOf('invoice')).map(d => d.docNumber);
+        // エクスポート（実際にダウンロードされたファイルを使う）
+        await clickTab('settings');
+        await click('#btn-export');
+        let file;
+        for (let i = 0; i < 100 && !file; i++) {
+            await sleep(100);
+            file = fs.readdirSync(downloadDir).find(f => f.endsWith('.json'));
+        }
+        expect(file).toBeTruthy();
+        const exported = JSON.parse(fs.readFileSync(path.join(downloadDir, file), 'utf-8'));
+        expect(Array.isArray(exported.docSequences)).toBe(true);
+        // 全削除 → 再読込 → インポート
+        await click('#btn-delete-all');
+        await confirmOk();
+        await waitToast(/削除しました/);
+        await reload();
+        expect(await importJson(exported)).toMatch(/インポートが完了しました/);
+        // 新しい請求書は既存の番号と重ならない
+        await openNewDoc('invoice', { name: '往復3' });
+        await saveDoc();
+        const created = (await docsOf('invoice')).find(d => (d.lineItems || [])[0]?.name === '往復3');
+        expect(numbersBefore).not.toContain(created.docNumber);
+        const all = (await dbAll('documents')).map(d => d.docNumber);
+        expect(new Set(all).size).toBe(all.length);
+    });
+
+    test('BUG-005: 全データ削除の後は、再読込してもサンプルが戻らず、設定欄も空になる', async () => {
+        await openFreshPage();
+        await clickTab('settings');
+        await page.waitForFunction(() => document.getElementById('setting-company-name').value !== '', { polling: 100 });
+        await click('#btn-delete-all');
+        await confirmOk();
+        await waitToast(/削除しました/);
+        expect(await page.$eval('#setting-company-name', el => el.value)).toBe('');
+        await reload();
+        await sleep(500);
+        const counts = await dbCounts();
+        expect(counts.documents).toBe(0);
+        expect(counts.partners).toBe(0);
+        await clickTab('settings');
+        expect(await page.$eval('#setting-company-name', el => el.value)).toBe('');
+    });
+
+    test('BUG-006: 数量0.29×単価100は29円、数量0は再編集しても0のまま', async () => {
+        await openFreshPage();
+        await openNewDoc('estimate', { lines: [{ name: '小数', qty: '0.29', price: '100' }, { name: 'ゼロ', qty: '0', price: '100' }] });
+        expect(await page.$eval('#line-items-body tr:first-child .line-amount', el => el.textContent)).toBe('¥29');
+        await saveDoc();
+        const doc = (await docsOf('estimate')).find(d => d.lineItems.some(l => l.name === '小数'));
+        expect(doc.lineItems.find(l => l.name === '小数').amount).toBe(29);
+        await page.evaluate(id => document.querySelector(`.doc-card[data-id="${id}"] .btn-outline-primary`).click(), doc.id);
+        await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
+        expect(await page.$$eval('#line-items-body .line-qty', els => els.map(e => e.value))).toEqual(['0.29', '0']);
+        await saveDoc();
+        expect((await dbAll('documents')).find(d => d.id === doc.id).lineItems.map(l => l.quantity)).toEqual([0.29, 0]);
+    });
+
+    test('BUG-007: 品目の単価が負・小数なら保存しない', async () => {
+        await openFreshPage();
+        const before = (await dbAll('items')).length;
+        for (const price of ['-1', '100.5']) {
+            await clickTab('items');
+            await click('#btn-new-item');
+            await page.waitForFunction(() => document.getElementById('item-form-overlay').style.display === 'flex', { polling: 100 });
+            await page.evaluate(p => {
+                document.getElementById('item-name').value = '不正単価';
+                document.getElementById('item-unit-price').value = p;
+            }, price);
+            await resetToast();
+            await click('#btn-save-item');
+            await waitToast(/単価/);
+            await click('#btn-cancel-item');
+        }
+        expect((await dbAll('items')).length).toBe(before);
+    });
+
+    test('BUG-008: サンプルの取引先をそのまま編集・保存できる', async () => {
+        await openFreshPage();
+        await clickTab('partners');
+        await page.waitForSelector('.partner-card');
+        await click('.partner-card .btn-outline-primary');
+        await page.waitForFunction(() => document.getElementById('partner-form-overlay').style.display === 'flex', { polling: 100 });
+        await click('#btn-save-partner');
+        await page.waitForFunction(() => document.getElementById('partner-form-overlay').style.display === 'none', { timeout: 10000, polling: 100 });
+    });
+
+    test('BUG-009: Service Worker はお知らせ（クエリ付き）とサンプルをキャッシュに入れない', async () => {
+        await openFreshPage({ allowNotify: true });
+        await page.evaluate(() => navigator.serviceWorker.ready);
+        await reload();
+        await page.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 30000, polling: 100 });
+        await page.evaluate(async () => {
+            await fetch('/notify.html?_t=' + Date.now());
+            await fetch('/notify.html');
+            await fetch('/manifest.json');
+        });
+        await sleep(500);
+        const urls = await page.evaluate(async () => {
+            const out = [];
+            for (const name of await caches.keys()) {
+                const cache = await caches.open(name);
+                for (const req of await cache.keys()) out.push(new URL(req.url).pathname + new URL(req.url).search);
+            }
+            return out;
+        });
+        expect(urls.length).toBeGreaterThan(0);
+        expect(urls.filter(u => u.includes('notify') || u.includes('sample_data') || u.includes('?'))).toEqual([]);
+    });
+
+    test('BUG-010: 発行日を空にして保存しても、帳票番号の年度が NaN にならない', async () => {
+        await openFreshPage();
+        await openNewDoc('estimate', { name: '日付なし' });
+        await page.evaluate(() => { document.getElementById('doc-issue-date').value = ''; });
+        await saveDoc();
+        const doc = (await docsOf('estimate')).find(d => (d.lineItems || [])[0]?.name === '日付なし');
+        expect(doc.docNumber).not.toMatch(/NaN/);
+        expect(doc.docNumber).toMatch(/^QT-\d{4}-\d{4}$/);
+    });
+
+    test('BUG-011: 複製・変換で開いたエディタの番号欄は「(自動採番)」、変換元の文言は「作成されます」', async () => {
+        await openFreshPage();
+        await clickSubTab('estimate');
+        await page.waitForSelector('.doc-card');
+        await page.evaluate(() => [...document.querySelector('.doc-card').querySelectorAll('button')].find(b => b.textContent === '複製').click());
+        await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
+        await sleep(500);
+        expect(await page.$eval('#doc-number', el => el.value)).toBe('(自動採番)');
+        await click('#btn-cancel-doc');
+        page._dialogAnswers.push('1');
+        await page.evaluate(() => [...document.querySelector('.doc-card').querySelectorAll('button')].find(b => b.textContent === '変換').click());
+        await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
+        await sleep(500);
+        expect(await page.$eval('#doc-number', el => el.value)).toBe('(自動採番)');
+        expect(await page.$eval('#doc-source-link', el => el.textContent)).toMatch(/から作成されます/);
+    });
+
+    test('BUG-012: 既存と同じ取引先コードの取引先も取り込め、コードは振り直されて重ならない', async () => {
+        await openFreshPage();
+        expect(await importJson({ appName: 'pado', partners: [validPartner({ id: 'p-dupcode', partnerCode: 'P0001' })] }))
+            .toMatch(/インポートが完了しました/);
+        const partners = await dbAll('partners');
+        const added = partners.find(p => p.id === 'p-dupcode');
+        expect(added.partnerCode).not.toBe('P0001');
+        const codes = partners.map(p => p.partnerCode);
+        expect(new Set(codes).size).toBe(codes.length);
+    });
+
+    test('BUG-013: 確認の間に別タブで取引先が消えたら、インポートは何も書き込まず失敗する', async () => {
+        await openFreshPage();
+        await dbPut('partners', [{ ...validPartner(), createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }]);
+        const before = await dbCounts();
+        await clickTab('settings');
+        await resetToast();
+        const file = writeTmp('orphan.json', { appName: 'pado', documents: [validDoc()] });
+        await (await page.$('#import-file')).uploadFile(file);
+        await waitConfirm();
+        // 別タブで取引先を消す
+        const other = await context.newPage();
+        await other.goto(`${BASE_URL}/manifest.json`);
+        await other.evaluate(() => new Promise((resolve) => {
+            const r = indexedDB.open('PadoDB');
+            r.onsuccess = () => {
+                const tx = r.result.transaction('partners', 'readwrite');
+                tx.objectStore('partners').delete('p-sec');
+                tx.oncomplete = () => { r.result.close(); resolve(); };
+            };
+        }));
+        await other.close();
+        await click('#btn-confirm-ok');
+        await waitToast(/インポートに失敗しました/);
+        const after = await dbCounts();
+        expect(after.documents).toBe(before.documents);
+        expect((await dbAll('documents')).some(d => d.id === 'd-sec')).toBe(false);
+    });
+
+    test('BUG-014: クレジットカード払いの領収書は印紙の案内を出さず、印刷に「クレジットカード利用」と書く', async () => {
+        await openFreshPage();
+        await openNewDoc('receipt', { name: 'カード払い', price: '60000' });
+        await page.select('#doc-payment-method', 'credit_card');
+        await page.evaluate(() => document.getElementById('doc-payment-method').dispatchEvent(new Event('change', { bubbles: true })));
+        await sleep(300);
+        expect(await page.$eval('#stamp-notice', el => el.style.display)).toBe('none');
+        await saveDoc();
+        const doc = (await docsOf('receipt')).find(d => (d.lineItems || [])[0]?.name === 'カード払い');
+        expect(doc.revenueStampRequired).toBe(false);
+        expect(doc.revenueStampAmount).toBe(0);
+        await page.evaluate(id => [...document.querySelectorAll(`.doc-card[data-id="${id}"] button`)].find(b => b.textContent === '印刷').click(), doc.id);
+        await page.waitForFunction(() => window.__printed > 0, { polling: 100 });
+        const printed = await page.$eval('#print-area', el => el.innerHTML);
+        expect(printed).toContain('クレジットカード利用');
+        expect(printed).not.toContain('print-stamp-box');
+    });
+
+    test('BUG-015: 登録番号を設定していると、「明細行ごと」を保存していても税率ごとに1回の端数処理になる', async () => {
+        await openFreshPage();
+        await dbPut('app_settings', [
+            { id: 'tax_settings', value: { standardRate: 0.1, reducedRate: 0.08, roundingMethod: 'floor', calcMethod: 'per_line' } },
+            { id: 'company_info', value: { companyName: '適格事業者', invoiceRegNumber: 'T1234567890123', fiscalStartMonth: 4 } }
+        ]);
+        await reload();
+        await openNewDoc('invoice', { lines: [{ name: 'A', qty: '1', price: '999' }, { name: 'B', qty: '1', price: '999' }] });
+        await page.waitForFunction(() => document.getElementById('summary-total-tax').textContent === '¥199', { polling: 100, timeout: 5000 });
+        await saveDoc();
+        const doc = (await docsOf('invoice')).find(d => d.lineItems.length === 2 && (d.lineItems || [])[0]?.name === 'A');
+        expect(doc.taxSummary.totalTax).toBe(199);
+        await clickTab('settings');
+        expect(await page.$eval('#setting-calc-method option[value="per_line"]', el => el.disabled)).toBe(true);
+    });
+
+    test('BUG-016: 区切り文字「なし」の設定は、保存した帳票番号にも効く', async () => {
+        await openFreshPage();
+        await dbPut('app_settings', [{ id: 'number_format', value: { invoice: { prefix: 'INV', separator: '', includeYear: true, digits: 4 } } }]);
+        await reload();
+        await openNewDoc('invoice', { name: '区切りなし' });
+        await saveDoc();
+        const doc = (await docsOf('invoice')).find(d => (d.lineItems || [])[0]?.name === '区切りなし');
+        expect(doc.docNumber).toMatch(/^INV\d{8}$/);
+    });
+
+    test('BUG-017: 日本時間の0時台に新規作成しても、発行日は当日（UTC の前日にならない）', async () => {
+        await openFreshPage({
+            beforeLoad: async (p) => {
+                await p.emulateTimezone('Asia/Tokyo');
+                await p.evaluateOnNewDocument(() => {
+                    const RealDate = Date;
+                    const fixed = new RealDate('2026-03-31T15:30:00Z').getTime(); // JST 2026-04-01 00:30
+                    // eslint-disable-next-line no-global-assign
+                    Date = class extends RealDate {
+                        constructor(...a) { if (a.length === 0) super(fixed); else super(...a); }
+                        static now() { return fixed; }
+                    };
+                });
+            }
+        });
+        await openNewDoc('estimate');
+        expect(await page.$eval('#doc-issue-date', el => el.value)).toBe('2026-04-01');
+        expect(await page.$eval('#doc-valid-until', el => el.value)).toBe('2026-05-01');
+    });
+
+    test('BUG-018: 同じ発行日の帳票は、帳票番号の新しい順に並ぶ', async () => {
+        await openFreshPage();
+        await importJson({
+            appName: 'pado',
+            partners: [validPartner()],
+            documents: ['QT-2026-9001', 'QT-2026-9003', 'QT-2026-9002'].map((n, i) => validDoc({ id: `d-sort-${i}`, docNumber: n, issueDate: '2099-01-01' }))
+        });
+        await clickSubTab('estimate');
+        await page.waitForFunction(() => document.querySelectorAll('.doc-card').length > 3, { polling: 100 });
+        const top = await page.$$eval('.doc-card .doc-card-number', els => els.slice(0, 3).map(e => e.textContent));
+        expect(top).toEqual(['QT-2026-9003', 'QT-2026-9002', 'QT-2026-9001']);
+    });
+
+    test('BUG-019: 領収書の印紙税は国税庁の表どおり（税抜1,500万円 → 4,000円）', async () => {
+        await openFreshPage();
+        await openNewDoc('receipt', { name: '高額', price: '15000000' });
+        await page.waitForFunction(() => document.getElementById('stamp-notice').style.display === 'block', { polling: 100 });
+        expect(await page.$eval('#stamp-notice', el => el.textContent)).toContain('¥4,000');
+    });
+
+    test('BUG-020: インポートは同じ id の既存データを上書きしない（要件どおりスキップ）', async () => {
+        await openFreshPage();
+        const original = (await dbAll('partners')).find(p => p.id === 'partner-001');
+        await importJson({ appName: 'pado', partners: [{ id: 'partner-001', partnerCode: 'P0001', name: '上書きされた名前', partnerType: 'customer' }] });
+        expect((await dbAll('partners')).find(p => p.id === 'partner-001').name).toBe(original.name);
+    });
+});
