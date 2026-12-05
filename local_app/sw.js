@@ -107,9 +107,10 @@ self.addEventListener('fetch', (event) => {
                         return response;
                     }
                     const responseClone = response.clone();
-                    caches.open(CACHE_NAME).then((cache) => {
-                        cache.put(event.request, responseClone);
-                    });
+                    // 保存が終わるまで Service Worker を止めない
+                    event.waitUntil(
+                        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone))
+                    );
                     return response;
                 });
             })
