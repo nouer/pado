@@ -293,9 +293,10 @@
             <div class="form-group">
                 <label for="setting-calc-method">税計算方式</label>
                 <select id="setting-calc-method">
+                    <option value="per_total">合計に対して計算（税率ごとに1回の端数処理）</option>
                     <option value="per_line">明細行ごとに計算</option>
-                    <option value="per_total">合計に対して計算</option>
                 </select>
+                <p class="form-hint" id="calc-method-hint" style="display:none">登録番号を設定しているため、適格請求書の決まり（税率ごとに1回の端数処理）に合わせて「合計に対して計算」で計算します。</p>
             </div>
             <button class="btn btn-primary" id="btn-save-tax">税設定を保存</button>
         </section>

@@ -27,10 +27,33 @@ let currentDocType = 'estimate';
 let editingDocId = null;
 let _pendingNotificationHash = null;
 
-const STATUS_LABELS = {
-    draft: '下書き', issued: '発行済', sent: '送付済',
-    accepted: '受領済', void: '無効'
-};
+// 帳票エディタで開いている帳票の種別と、変換で作るときの変換元（保存時に引き継ぐ）
+let editorDocType = null;
+let editorSource = null;
+
+// 保存中の再入防止（連打で二重登録しない）
+let _savingDoc = false;
+let _savingPartner = false;
+let _savingItem = false;
+
+// ステータスの表示名は pado.calc.js の DOC_STATUS_LABELS
+const STATUS_LABELS = DOC_STATUS_LABELS;
+
+/** 初回のサンプル自動読み込みを済ませた印（全データ削除でも消さない） */
+const SAMPLE_LOADED_KEY = 'sample_data_loaded';
+/** エクスポート・インポートの対象にする設定 */
+const EXPORT_SETTING_KEYS = ['company_info', 'tax_settings', 'number_format', 'display_settings'];
+const ALL_STORES = ['partners', 'items', 'documents', 'doc_sequences', 'app_settings'];
+
+/** ステータスのバッジに使うクラス名（保存値をそのまま属性に入れない） */
+function statusClassOf(status) {
+    return 'status-' + (VALID_DOC_STATUSES.includes(status) ? status : 'draft');
+}
+
+/** 数として表示できる値だけを文字にする（数量・単価の入力欄・表示用） */
+function numText(value, fallback) {
+    return (typeof value === 'number' && Number.isFinite(value)) ? String(value) : String(fallback);
+}
 
 // DOC_TYPE_LABELS は pado.calc.js で定義済み
 
@@ -84,25 +107,41 @@ function openDB() {
     });
 }
 
-// 汎用CRUD
-function addToStore(storeName, data) {
+/**
+ * 書き込みトランザクションを1つ開き、enqueue(tx) の中で同期的にリクエストを積む。
+ * 成功は tx.oncomplete、失敗は tx.onabort / tx.onerror で確定する（途中まで書かれた状態を残さない）。
+ * @param {string|string[]} storeNames
+ * @param {(tx: IDBTransaction) => *} enqueue - 戻り値はそのまま resolve される
+ */
+function runWriteTx(storeNames, enqueue) {
     return new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const store = tx.objectStore(storeName);
-        const req = store.add(data);
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        let result;
+        let settled = false;
+        const fail = (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err || new Error('保存が中断されました'));
+        };
+        const tx = db.transaction(storeNames, 'readwrite');
+        tx.oncomplete = () => { settled = true; resolve(result); };
+        tx.onabort = () => fail(tx.error);
+        tx.onerror = (event) => fail(event.target.error);
+        try {
+            result = enqueue(tx);
+        } catch (error) {
+            try { tx.abort(); } catch (e) { /* 既に終わっている */ }
+            fail(error);
+        }
     });
 }
 
+// 汎用CRUD
+function addToStore(storeName, data) {
+    return runWriteTx(storeName, (tx) => { tx.objectStore(storeName).add(data); return data.id; });
+}
+
 function updateInStore(storeName, data) {
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const store = tx.objectStore(storeName);
-        const req = store.put(data);
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-    });
+    return runWriteTx(storeName, (tx) => { tx.objectStore(storeName).put(data); return data.id; });
 }
 
 function getFromStore(storeName, id) {
@@ -126,13 +165,7 @@ function getAllFromStore(storeName) {
 }
 
 function deleteFromStore(storeName, id) {
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const store = tx.objectStore(storeName);
-        const req = store.delete(id);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-    });
+    return runWriteTx(storeName, (tx) => { tx.objectStore(storeName).delete(id); });
 }
 
 function getByIndex(storeName, indexName, value) {
@@ -147,13 +180,7 @@ function getByIndex(storeName, indexName, value) {
 }
 
 function clearStore(storeName) {
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const store = tx.objectStore(storeName);
-        const req = store.clear();
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-    });
+    return runWriteTx(storeName, (tx) => { tx.objectStore(storeName).clear(); });
 }
 
 // ============================================================
@@ -178,8 +205,18 @@ async function loadTaxSettings() {
         standardRate: s.standardRate != null ? s.standardRate : 0.1,
         reducedRate: s.reducedRate != null ? s.reducedRate : 0.08,
         roundingMethod: s.roundingMethod || 'floor',
-        calcMethod: s.calcMethod || 'per_line'
+        // 既定は税率ごとに1回の端数処理（国税庁 インボイスQ&A 問57）
+        calcMethod: s.calcMethod === 'per_line' ? 'per_line' : 'per_total'
     };
+}
+
+/**
+ * 帳票の計算に使う税設定。登録番号を設定していれば（適格請求書）per_line を使わない
+ * @param {Object} [companyInfo] - 読み込み済みなら渡す
+ */
+async function loadEffectiveTaxSettings(companyInfo) {
+    const ci = companyInfo || await loadCompanyInfo();
+    return resolveTaxSettings(await loadTaxSettings(), ci.invoiceRegNumber);
 }
 
 async function loadNumberFormat() {
@@ -187,18 +224,11 @@ async function loadNumberFormat() {
 }
 
 async function loadDisplaySettings() {
-    const s = (await getSetting('display_settings')) || {};
-    return {
-        defaultDocType: s.defaultDocType || 'estimate',
-        dateFormat: s.dateFormat || 'japanese',
-        showSeal: s.showSeal !== false,
-        showBank: s.showBank !== false,
-        estimateValidDays: s.estimateValidDays || 30,
-        hiddenDocTypes: s.hiddenDocTypes || []
-    };
+    // 壊れた値（インポート・旧版）でも起動できるよう、使える値だけに直す
+    return normalizeDisplaySettings(await getSetting('display_settings'));
 }
 
-const CONFIGURABLE_DOC_TYPES = ['estimate','purchase_order','invoice','delivery_note','sales_slip','purchase_slip'];
+// CONFIGURABLE_DOC_TYPES は pado.calc.js で定義済み
 
 const PAYMENT_METHOD_LABELS = {
     bank_transfer: '銀行振込',
@@ -234,7 +264,10 @@ function initTabs() {
     if (tab) switchTab(tab);
 }
 
+const MAIN_TABS = ['documents', 'partners', 'items', 'settings'];
+
 function switchTab(tabName) {
+    if (!MAIN_TABS.includes(tabName)) return;
     document.querySelectorAll('#main-tab-nav .tab-btn').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
 
@@ -251,6 +284,7 @@ function switchTab(tabName) {
 }
 
 function switchDocSubTab(docType, displaySettings) {
+    if (!DOC_TYPES.includes(docType)) return;
     currentDocType = docType;
     document.querySelectorAll('#doc-sub-tab-nav .sub-tab-btn').forEach(b => b.classList.remove('active'));
     const btn = document.querySelector(`#doc-sub-tab-nav .sub-tab-btn[data-doc-type="${docType}"]`);
@@ -281,6 +315,7 @@ async function loadSettings() {
     document.getElementById('setting-reduced-rate').value = Math.round(ts.reducedRate * 100);
     document.getElementById('setting-rounding').value = ts.roundingMethod;
     document.getElementById('setting-calc-method').value = ts.calcMethod;
+    updateCalcMethodAvailability(ci.invoiceRegNumber);
 
     // 表示設定
     const ds = await loadDisplaySettings();
@@ -303,6 +338,21 @@ async function loadSettings() {
     document.getElementById('setting-notify-enabled').checked = notifyEnabled !== false;
 }
 
+/**
+ * 登録番号を設定しているとき（適格請求書）は「明細行ごとに計算」を選べなくする
+ * @param {string} regNumber
+ */
+function updateCalcMethodAvailability(regNumber) {
+    const select = document.getElementById('setting-calc-method');
+    const hint = document.getElementById('calc-method-hint');
+    if (!select) return;
+    const qualified = typeof regNumber === 'string' && regNumber.trim() !== '';
+    const perLine = select.querySelector('option[value="per_line"]');
+    if (perLine) perLine.disabled = qualified;
+    if (qualified && select.value === 'per_line') select.value = 'per_total';
+    if (hint) hint.style.display = qualified ? 'block' : 'none';
+}
+
 function renderNumberFormatSettings() {
     const container = document.getElementById('number-format-settings');
     container.innerHTML = '';
@@ -311,10 +361,11 @@ function renderNumberFormatSettings() {
     loadNumberFormat().then(nf => {
         types.forEach(type => {
             const fmt = (nf && nf[type]) || {};
-            const prefix = fmt.prefix || DEFAULT_DOC_PREFIXES[type] || 'DOC';
-            const sep = fmt.separator || '-';
+            const prefix = (typeof fmt.prefix === 'string' && fmt.prefix) || DEFAULT_DOC_PREFIXES[type] || 'DOC';
+            // 区切り文字「なし」は空文字（|| だと '-' に戻る）
+            const sep = ['-', '_', ''].includes(fmt.separator) ? fmt.separator : '-';
             const includeYear = fmt.includeYear !== false;
-            const digits = fmt.digits || 4;
+            const digits = normalizeDigits(fmt.digits);
 
             const div = document.createElement('div');
             div.className = 'number-format-item';
@@ -351,7 +402,7 @@ function updateNumberPreview(type) {
     const prefix = container.querySelector(`input[data-type="${type}"][data-field="prefix"]`).value;
     const sep = container.querySelector(`select[data-type="${type}"][data-field="separator"]`).value;
     const includeYear = container.querySelector(`input[data-type="${type}"][data-field="includeYear"]`).checked;
-    const digits = parseInt(container.querySelector(`input[data-type="${type}"][data-field="digits"]`).value) || 4;
+    const digits = normalizeDigits(parseInt(container.querySelector(`input[data-type="${type}"][data-field="digits"]`).value));
     const preview = container.querySelector(`.number-format-preview[data-type="${type}"]`);
 
     const num = '1'.padStart(digits, '0');
@@ -374,6 +425,7 @@ function initSettingsEvents() {
                 return;
             }
         }
+        const fiscalStartMonth = parseInt(document.getElementById('setting-fiscal-start').value);
         await saveSetting('company_info', {
             companyName: document.getElementById('setting-company-name').value.trim(),
             invoiceRegNumber: regNum,
@@ -384,19 +436,32 @@ function initSettingsEvents() {
             bankInfo: document.getElementById('setting-bank-info').value.trim(),
             sealText: document.getElementById('setting-seal-text').value.trim(),
             sealWrapCount: parseInt(document.getElementById('setting-seal-wrap').value) || 0,
-            fiscalStartMonth: parseInt(document.getElementById('setting-fiscal-start').value)
+            fiscalStartMonth: (fiscalStartMonth >= 1 && fiscalStartMonth <= 12) ? fiscalStartMonth : 4
         });
+        updateCalcMethodAvailability(regNum);
         showToast('自社情報を保存しました', 'success');
     });
 
     // 税設定保存
     const btnSaveTax = document.getElementById('btn-save-tax');
     if (btnSaveTax) btnSaveTax.addEventListener('click', async () => {
+        const standard = parseInt(document.getElementById('setting-standard-rate').value);
+        const reduced = parseInt(document.getElementById('setting-reduced-rate').value);
+        if (![standard, reduced].every(r => Number.isInteger(r) && r >= 0 && r <= 100)) {
+            showToast('税率は0〜100の整数で入力してください', 'error');
+            return;
+        }
+        const calcMethod = document.getElementById('setting-calc-method').value;
+        const ci = await loadCompanyInfo();
+        if (calcMethod === 'per_line' && ci.invoiceRegNumber) {
+            showToast('登録番号を設定しているときは「合計に対して計算」（税率ごとに1回の端数処理）だけを使えます', 'error');
+            return;
+        }
         await saveSetting('tax_settings', {
-            standardRate: parseInt(document.getElementById('setting-standard-rate').value) / 100,
-            reducedRate: parseInt(document.getElementById('setting-reduced-rate').value) / 100,
+            standardRate: standard / 100,
+            reducedRate: reduced / 100,
             roundingMethod: document.getElementById('setting-rounding').value,
-            calcMethod: document.getElementById('setting-calc-method').value
+            calcMethod
         });
         showToast('税設定を保存しました', 'success');
     });
@@ -411,7 +476,7 @@ function initSettingsEvents() {
                 prefix: container.querySelector(`input[data-type="${type}"][data-field="prefix"]`).value.trim(),
                 separator: container.querySelector(`select[data-type="${type}"][data-field="separator"]`).value,
                 includeYear: container.querySelector(`input[data-type="${type}"][data-field="includeYear"]`).checked,
-                digits: parseInt(container.querySelector(`input[data-type="${type}"][data-field="digits"]`).value) || 4
+                digits: normalizeDigits(parseInt(container.querySelector(`input[data-type="${type}"][data-field="digits"]`).value))
             };
         });
         await saveSetting('number_format', nf);
@@ -429,7 +494,7 @@ function initSettingsEvents() {
             dateFormat: document.getElementById('setting-date-format').value,
             showSeal: document.getElementById('setting-show-seal').checked,
             showBank: document.getElementById('setting-show-bank').checked,
-            estimateValidDays: parseInt(document.getElementById('setting-estimate-valid-days').value) || 30,
+            estimateValidDays: Math.min(365, Math.max(1, parseInt(document.getElementById('setting-estimate-valid-days').value) || 30)),
             hiddenDocTypes: hiddenDocTypes
         });
         applyDocTabVisibility(hiddenDocTypes);
@@ -510,9 +575,9 @@ async function loadPartnerList() {
                     ${p.contactPerson ? ' / 担当: ' + escapeHtml(p.contactPerson) : ''}
                 </div>
                 <div class="partner-card-actions">
-                    <button class="btn btn-sm btn-secondary" onclick="showPartnerDetail('${p.id}')">詳細</button>
-                    <button class="btn btn-sm btn-outline-primary" onclick="editPartner('${p.id}')">編集</button>
-                    <button class="btn btn-sm btn-danger" onclick="deletePartner('${p.id}', '${escapeHtml(p.name)}')">削除</button>
+                    <button class="btn btn-sm btn-secondary" data-action="partner-detail" data-id="${escapeHtml(p.id)}">詳細</button>
+                    <button class="btn btn-sm btn-outline-primary" data-action="partner-edit" data-id="${escapeHtml(p.id)}">編集</button>
+                    <button class="btn btn-sm btn-danger" data-action="partner-delete" data-id="${escapeHtml(p.id)}">削除</button>
                 </div>
             </div>`;
     }).join('');
@@ -563,6 +628,22 @@ function openPartnerForm(partner) {
 }
 
 async function savePartner() {
+    if (_savingPartner) return;
+    _savingPartner = true;
+    const btn = document.getElementById('btn-save-partner');
+    if (btn) btn.disabled = true;
+    try {
+        await savePartnerInner();
+    } catch (e) {
+        console.error('savePartner error:', e);
+        showToast('取引先の保存中にエラーが発生しました: ' + e.message, 'error');
+    } finally {
+        _savingPartner = false;
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function savePartnerInner() {
     const editId = document.getElementById('partner-edit-id').value;
     const data = {
         name: document.getElementById('partner-name').value.trim(),
@@ -594,6 +675,10 @@ async function savePartner() {
         data.partnerCode = document.getElementById('partner-code').value;
         data.updatedAt = now;
         const existing = await getFromStore('partners', editId);
+        if (!existing) {
+            showToast('この取引先は削除されています', 'error');
+            return;
+        }
         data.createdAt = existing.createdAt;
         await updateInStore('partners', data);
     } else {
@@ -615,15 +700,30 @@ async function editPartner(id) {
     if (partner) openPartnerForm(partner);
 }
 
-async function deletePartner(id, name) {
+async function deletePartner(id) {
+    const partner = await getFromStore('partners', id);
+    if (!partner) return;
     // 使用中チェック
     const docs = await getByIndex('documents', 'partnerId', id);
     if (docs.length > 0) {
         showToast(`この取引先は${docs.length}件の帳票で使用されているため削除できません。`, 'error');
         return;
     }
-    showConfirm(`取引先「${name}」を削除しますか？`, async () => {
-        await deleteFromStore('partners', id);
+    showConfirm(`取引先「${partner.name}」を削除しますか？`, async () => {
+        try {
+            // 確認の間に帳票が付いていないかを、削除と同じトランザクションで確かめる
+            let inUse = false;
+            await runWriteTx(['partners', 'documents'], (tx) => {
+                const req = tx.objectStore('documents').index('partnerId').count(id);
+                req.onsuccess = () => {
+                    if (req.result > 0) { inUse = true; tx.abort(); return; }
+                    tx.objectStore('partners').delete(id);
+                };
+            }).catch((e) => { if (!inUse) throw e; });
+            if (inUse) showToast('この取引先は帳票で使用されているため削除できません。', 'error');
+        } catch (e) {
+            showToast('削除中にエラーが発生しました: ' + e.message, 'error');
+        }
         loadPartnerList();
     });
 }
@@ -745,14 +845,14 @@ async function loadItemList() {
         <tr>
             <td style="font-family:monospace;font-size:12px">${escapeHtml(item.itemCode || '')}</td>
             <td>${escapeHtml(item.name)}</td>
-            <td style="text-align:right">${item.defaultUnitPrice != null ? formatYen(item.defaultUnitPrice) : '-'}</td>
+            <td style="text-align:right">${typeof item.defaultUnitPrice === 'number' ? formatYen(item.defaultUnitPrice) : '-'}</td>
             <td>${escapeHtml(item.unit || '')}</td>
             <td><span class="tax-badge ${taxClasses[item.taxRateType] || 'tax-standard'}">${taxLabels[item.taxRateType] || '標準'}</span></td>
             <td>
                 <div style="display:flex;gap:4px">
-                    <button class="btn btn-sm btn-secondary" onclick="showItemDetail('${item.id}')">詳細</button>
-                    <button class="btn btn-sm btn-outline-primary" onclick="editItem('${item.id}')">編集</button>
-                    <button class="btn btn-sm btn-danger" onclick="deleteItem('${item.id}', '${escapeHtml(item.name)}')">削除</button>
+                    <button class="btn btn-sm btn-secondary" data-action="item-detail" data-id="${escapeHtml(item.id)}">詳細</button>
+                    <button class="btn btn-sm btn-outline-primary" data-action="item-edit" data-id="${escapeHtml(item.id)}">編集</button>
+                    <button class="btn btn-sm btn-danger" data-action="item-delete" data-id="${escapeHtml(item.id)}">削除</button>
                 </div>
             </td>
         </tr>
@@ -769,7 +869,7 @@ function openItemForm(item) {
         document.getElementById('item-code').value = item.itemCode || '';
         document.getElementById('item-name').value = item.name || '';
         document.getElementById('item-description').value = item.description || '';
-        document.getElementById('item-unit-price').value = item.defaultUnitPrice || '';
+        document.getElementById('item-unit-price').value = typeof item.defaultUnitPrice === 'number' ? item.defaultUnitPrice : '';
         document.getElementById('item-unit').value = item.unit || '式';
         document.getElementById('item-tax-rate').value = item.taxRateType || 'standard';
         document.getElementById('item-sort-order').value = item.sortOrder || 0;
@@ -788,21 +888,41 @@ function openItemForm(item) {
 }
 
 async function saveItem() {
+    if (_savingItem) return;
+    _savingItem = true;
+    const btn = document.getElementById('btn-save-item');
+    if (btn) btn.disabled = true;
+    try {
+        await saveItemInner();
+    } catch (e) {
+        console.error('saveItem error:', e);
+        showToast('品目の保存中にエラーが発生しました: ' + e.message, 'error');
+    } finally {
+        _savingItem = false;
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function saveItemInner() {
     const editId = document.getElementById('item-edit-id').value;
     const name = document.getElementById('item-name').value.trim();
-    if (!name) {
-        showToast('品目名は必須です', 'error');
-        return;
-    }
+    const priceText = document.getElementById('item-unit-price').value.trim();
 
     const data = {
         name,
         description: document.getElementById('item-description').value.trim(),
-        defaultUnitPrice: parseFloat(document.getElementById('item-unit-price').value) || 0,
+        // 空欄は0。それ以外は数として読み、負・小数・数でない値は validateItem で止める
+        defaultUnitPrice: priceText === '' ? 0 : Number(priceText),
         unit: document.getElementById('item-unit').value,
         taxRateType: document.getElementById('item-tax-rate').value,
         sortOrder: parseInt(document.getElementById('item-sort-order').value) || 0
     };
+
+    const v = validateItem(data);
+    if (!v.valid) {
+        showToast(v.errors.join('\n'), 'error');
+        return;
+    }
 
     const now = new Date().toISOString();
     if (editId) {
@@ -810,6 +930,10 @@ async function saveItem() {
         data.itemCode = document.getElementById('item-code').value;
         data.updatedAt = now;
         const existing = await getFromStore('items', editId);
+        if (!existing) {
+            showToast('この品目は削除されています', 'error');
+            return;
+        }
         data.createdAt = existing.createdAt;
         await updateInStore('items', data);
     } else {
@@ -831,8 +955,10 @@ async function editItem(id) {
     if (item) openItemForm(item);
 }
 
-async function deleteItem(id, name) {
-    showConfirm(`品目「${name}」を削除しますか？`, async () => {
+async function deleteItem(id) {
+    const item = await getFromStore('items', id);
+    if (!item) return;
+    showConfirm(`品目「${item.name}」を削除しますか？`, async () => {
         await deleteFromStore('items', id);
         loadItemList();
     });
@@ -858,7 +984,7 @@ async function showItemDetail(id) {
 
     // 単価・税区分セクション
     let priceHtml = '';
-    if (item.defaultUnitPrice != null) priceHtml += `<div class="detail-row"><span class="detail-label">単価</span><span class="detail-value">${formatYen(item.defaultUnitPrice)}</span></div>`;
+    if (typeof item.defaultUnitPrice === 'number') priceHtml += `<div class="detail-row"><span class="detail-label">単価</span><span class="detail-value">${formatYen(item.defaultUnitPrice)}</span></div>`;
     if (item.unit) priceHtml += `<div class="detail-row"><span class="detail-label">単位</span><span class="detail-value">${escapeHtml(item.unit)}</span></div>`;
     priceHtml += `<div class="detail-row"><span class="detail-label">税区分</span><span class="detail-value">${taxLabels[item.taxRateType] || '標準税率（10%）'}</span></div>`;
     if (priceHtml) html += `<div class="doc-detail-section"><h3>単価・税区分</h3>${priceHtml}</div>`;
@@ -866,7 +992,7 @@ async function showItemDetail(id) {
     // 表示順
     if (item.sortOrder != null && item.sortOrder !== 0) {
         html += `<div class="doc-detail-section"><h3>表示順</h3>
-            <div class="detail-row"><span class="detail-label">表示順</span><span class="detail-value">${item.sortOrder}</span></div>
+            <div class="detail-row"><span class="detail-label">表示順</span><span class="detail-value">${escapeHtml(numText(item.sortOrder, ''))}</span></div>
         </div>`;
     }
 
@@ -929,8 +1055,11 @@ async function loadDocList(displaySettings) {
         filtered = filtered.filter(d => d.status === statusFilter);
     }
 
-    // 日付降順
-    filtered.sort((a, b) => (b.issueDate || '').localeCompare(a.issueDate || ''));
+    // 発行日の新しい順。同じ日なら帳票番号の新しい順、その次に作成日時（並びを決まったものにする）
+    filtered.sort((a, b) =>
+        (b.issueDate || '').localeCompare(a.issueDate || '') ||
+        (b.docNumber || '').localeCompare(a.docNumber || '', 'ja', { numeric: true }) ||
+        (b.createdAt || '').localeCompare(a.createdAt || ''));
 
     const list = document.getElementById('doc-list');
     const empty = document.getElementById('doc-empty');
@@ -945,18 +1074,19 @@ async function loadDocList(displaySettings) {
     if (!displaySettings) displaySettings = await loadDisplaySettings();
 
     list.innerHTML = filtered.map(d => {
-        const statusClass = 'status-' + (d.status || 'draft');
+        const statusClass = statusClassOf(d.status);
         const statusLabel = STATUS_LABELS[d.status] || '下書き';
-        const partnerName = d.partnerSnapshot ? d.partnerSnapshot.name : '(取引先未設定)';
+        const partnerName = (d.partnerSnapshot && d.partnerSnapshot.name) || '(取引先未設定)';
         const total = d.taxSummary ? d.taxSummary.total : 0;
         const dateStr = displaySettings.dateFormat === 'japanese' ?
             formatDateJapanese(d.issueDate) : (d.issueDate || '');
 
         // 変換可能先
         const convTargets = CONVERSION_RULES[d.docType] || [];
+        const id = escapeHtml(d.id);
 
         return `
-            <div class="doc-card" data-id="${escapeHtml(d.id)}">
+            <div class="doc-card" data-id="${id}">
                 <div class="doc-card-main">
                     <div class="doc-card-number">${escapeHtml(d.docNumber || '(未採番)')}</div>
                     <div class="doc-card-partner">${escapeHtml(partnerName)}</div>
@@ -968,12 +1098,12 @@ async function loadDocList(displaySettings) {
                 <div class="doc-card-right">
                     <div class="doc-card-amount">${formatYen(total)}</div>
                     <div class="doc-card-actions">
-                        <button class="btn btn-sm btn-secondary" onclick="showDocDetail('${d.id}')" title="詳細">詳細</button>
-                        <button class="btn btn-sm btn-outline-primary" onclick="editDocument('${d.id}')" title="編集">編集</button>
-                        <button class="btn btn-sm btn-secondary" onclick="duplicateDocument('${d.id}')" title="複製">複製</button>
-                        ${convTargets.length > 0 ? `<button class="btn btn-sm btn-secondary" onclick="showConvertMenu('${d.id}', event)" title="変換">変換</button>` : ''}
-                        <button class="btn btn-sm btn-outline-primary" onclick="printDocument('${d.id}')" title="印刷">印刷</button>
-                        <button class="btn btn-sm btn-danger" onclick="deleteDocument('${d.id}')" title="削除">削除</button>
+                        <button class="btn btn-sm btn-secondary" data-action="doc-detail" data-id="${id}" title="詳細">詳細</button>
+                        <button class="btn btn-sm btn-outline-primary" data-action="doc-edit" data-id="${id}" title="編集">編集</button>
+                        <button class="btn btn-sm btn-secondary" data-action="doc-duplicate" data-id="${id}" title="複製">複製</button>
+                        ${convTargets.length > 0 ? `<button class="btn btn-sm btn-secondary" data-action="doc-convert" data-id="${id}" title="変換">変換</button>` : ''}
+                        <button class="btn btn-sm btn-outline-primary" data-action="doc-print" data-id="${id}" title="印刷">印刷</button>
+                        <button class="btn btn-sm btn-danger" data-action="doc-delete" data-id="${id}" title="削除">削除</button>
                     </div>
                 </div>
             </div>`;
@@ -992,20 +1122,29 @@ function initDocListEvents() {
 // ============================================================
 // 帳票エディタ
 // ============================================================
+/**
+ * 帳票エディタを開く
+ * @param {Object|null} doc - 既存の帳票（id あり）、複製・変換の下書き（id なし）、新規なら null
+ */
 async function openDocEditor(doc) {
-    editingDocId = doc ? doc.id : null;
+    editingDocId = (doc && doc.id) ? doc.id : null;
+    editorDocType = doc ? doc.docType : currentDocType;
+    // 変換で作る下書きは、保存時に変換元を引き継ぐ（新規保存のときだけ使う）
+    editorSource = (doc && !doc.id && doc.sourceDocId)
+        ? { sourceDocId: doc.sourceDocId, sourceDocType: doc.sourceDocType, sourceDocNumber: doc.sourceDocNumber || '' }
+        : null;
     const overlay = document.getElementById('doc-editor-overlay');
     const title = document.getElementById('doc-editor-title');
 
-    title.textContent = doc ? `${DOC_TYPE_LABELS[doc.docType] || '帳票'}編集` : `${DOC_TYPE_LABELS[currentDocType]}新規作成`;
+    title.textContent = editingDocId ? `${DOC_TYPE_LABELS[editorDocType] || '帳票'}編集` : `${DOC_TYPE_LABELS[editorDocType]}新規作成`;
 
     // 取引先プルダウン読込
     await populatePartnerSelect();
 
     if (doc) {
-        document.getElementById('doc-number').value = doc.docNumber || '(未採番)';
+        document.getElementById('doc-number').value = editingDocId ? (doc.docNumber || '(未採番)') : '(自動採番)';
         document.getElementById('doc-issue-date').value = doc.issueDate || '';
-        document.getElementById('doc-status').value = doc.status || 'draft';
+        setStatusSelect(doc.status);
         document.getElementById('doc-partner').value = doc.partnerId || '';
         document.getElementById('doc-notes').value = doc.notes || '';
         document.getElementById('doc-internal-memo').value = doc.internalMemo || '';
@@ -1022,23 +1161,18 @@ async function openDocEditor(doc) {
         renderLineItems(doc.lineItems || []);
 
         // 変換元リンク
-        if (doc.sourceDocId) {
-            const sourceLink = document.getElementById('doc-source-link');
-            sourceLink.innerHTML = `この${DOC_TYPE_LABELS[doc.docType]}は${DOC_TYPE_LABELS[doc.sourceDocType] || '帳票'} <a onclick="editDocument('${escapeHtml(doc.sourceDocId)}')">${escapeHtml(doc.sourceDocNumber || '')}</a> から作成されました`;
-            sourceLink.style.display = 'block';
-        } else {
-            document.getElementById('doc-source-link').style.display = 'none';
-        }
+        renderSourceLink(doc);
 
-        // 税サマリー
+        // 税サマリー（保存済みの金額をそのまま表示する。入力を変えたときだけ計算し直す）
         if (doc.taxSummary) {
-            renderTaxSummary(doc.taxSummary, doc.docType);
+            renderTaxSummary(doc.taxSummary, doc.docType, doc.paymentMethod);
         }
     } else {
-        const today = new Date().toISOString().slice(0, 10);
+        // 今日はローカルの日付（toISOString は UTC なので日本の0〜9時に前日になる）
+        const today = formatLocalDate();
         document.getElementById('doc-number').value = '(自動採番)';
         document.getElementById('doc-issue-date').value = today;
-        document.getElementById('doc-status').value = 'draft';
+        setStatusSelect('draft');
         document.getElementById('doc-partner').value = '';
         document.getElementById('doc-notes').value = '';
         document.getElementById('doc-internal-memo').value = '';
@@ -1048,9 +1182,7 @@ async function openDocEditor(doc) {
         // 見積有効期限のデフォルト
         if (currentDocType === 'estimate') {
             const ds = await loadDisplaySettings();
-            const validDate = new Date();
-            validDate.setDate(validDate.getDate() + ds.estimateValidDays);
-            document.getElementById('doc-valid-until').value = validDate.toISOString().slice(0, 10);
+            document.getElementById('doc-valid-until').value = addDays(today, ds.estimateValidDays);
         } else {
             document.getElementById('doc-valid-until').value = '';
         }
@@ -1068,6 +1200,52 @@ async function openDocEditor(doc) {
     await updateSellerPreview();
 
     overlay.style.display = 'flex';
+}
+
+/**
+ * ステータスの選択肢を選ぶ。旧版の paid / cancelled は画面の選択肢に無いので、その帳票の間だけ足す
+ * （足さないと選択が空になり、保存でステータスが消える）
+ */
+function setStatusSelect(status) {
+    const select = document.getElementById('doc-status');
+    select.querySelectorAll('option[data-legacy]').forEach(o => o.remove());
+    const value = VALID_DOC_STATUSES.includes(status) ? status : 'draft';
+    if (!select.querySelector(`option[value="${value}"]`)) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = STATUS_LABELS[value];
+        option.dataset.legacy = 'true';
+        select.appendChild(option);
+    }
+    select.value = value;
+}
+
+/** 変換元の表示。保存済みの帳票は変換元へのリンク、変換中の下書きは「から作成されます」 */
+function renderSourceLink(doc) {
+    const sourceLink = document.getElementById('doc-source-link');
+    sourceLink.textContent = '';
+    if (!doc || !doc.sourceDocId) {
+        sourceLink.style.display = 'none';
+        return;
+    }
+    const typeLabel = DOC_TYPE_LABELS[doc.docType] || '帳票';
+    const sourceLabel = DOC_TYPE_LABELS[doc.sourceDocType] || '帳票';
+    sourceLink.appendChild(document.createTextNode(`この${typeLabel}は${sourceLabel} `));
+    if (doc.id) {
+        const a = document.createElement('a');
+        a.href = '#';
+        a.dataset.action = 'open-source-doc';
+        a.dataset.id = doc.sourceDocId;
+        a.textContent = doc.sourceDocNumber || '';
+        sourceLink.appendChild(a);
+        sourceLink.appendChild(document.createTextNode(' から作成されました'));
+    } else {
+        const strong = document.createElement('strong');
+        strong.textContent = doc.sourceDocNumber || '';
+        sourceLink.appendChild(strong);
+        sourceLink.appendChild(document.createTextNode(' から作成されます'));
+    }
+    sourceLink.style.display = 'block';
 }
 
 function showTypeSpecificFields(docType) {
@@ -1141,7 +1319,7 @@ function addLineItem(data) {
     lineItemCounter++;
     const tbody = document.getElementById('line-items-body');
     const tr = document.createElement('tr');
-    tr.dataset.lineId = data ? data.id : ('new_' + lineItemCounter);
+    tr.dataset.lineId = (data && data.id) ? data.id : ('new_' + lineItemCounter);
     tr.innerHTML = `
         <td class="col-no" style="text-align:center">${lineItemCounter}</td>
         <td class="col-item">
@@ -1151,7 +1329,7 @@ function addLineItem(data) {
             <input type="text" class="line-desc" value="${escapeHtml((data && data.description) || '')}">
         </td>
         <td class="col-qty">
-            <input type="number" class="line-qty" value="${(data && data.quantity) || 1}" min="0" step="1">
+            <input type="number" class="line-qty" value="${escapeHtml(numText(data && data.quantity, 1))}" min="0" step="any">
         </td>
         <td class="col-unit">
             <select class="line-unit">
@@ -1160,7 +1338,7 @@ function addLineItem(data) {
             </select>
         </td>
         <td class="col-price">
-            <input type="number" class="line-price" value="${(data && data.unitPrice) || 0}" min="0" step="1">
+            <input type="number" class="line-price" value="${escapeHtml(numText(data && data.unitPrice, 0))}" min="0" step="1">
         </td>
         <td class="col-tax">
             <select class="line-tax">
@@ -1169,9 +1347,9 @@ function addLineItem(data) {
                 <option value="exempt" ${data && data.taxRateType === 'exempt' ? 'selected' : ''}>非課税</option>
             </select>
         </td>
-        <td class="col-amount line-amount">${formatYen(data ? data.amount || calcLineAmount(data.quantity, data.unitPrice) : 0)}</td>
+        <td class="col-amount line-amount">${formatYen(data ? (typeof data.amount === 'number' ? data.amount : calcLineAmount(data.quantity, data.unitPrice)) : 0)}</td>
         <td class="col-action">
-            <button class="btn-remove-line" onclick="removeLineItem(this)" title="削除">&times;</button>
+            <button type="button" class="btn-remove-line" data-action="remove-line" title="削除">&times;</button>
         </td>
     `;
 
@@ -1255,13 +1433,12 @@ function getLineItemsFromEditor() {
 
 async function recalculateTaxSummary() {
     const lineItems = getLineItemsFromEditor();
-    const taxSettings = await loadTaxSettings();
+    const taxSettings = await loadEffectiveTaxSettings();
     const summary = calculateTaxSummary(lineItems, taxSettings);
-    const docType = editingDocId ? (await getFromStore('documents', editingDocId)).docType : currentDocType;
-    renderTaxSummary(summary, docType);
+    renderTaxSummary(summary, editorDocType || currentDocType, document.getElementById('doc-payment-method').value);
 }
 
-function renderTaxSummary(summary, docType) {
+function renderTaxSummary(summary, docType, paymentMethod) {
     document.getElementById('summary-subtotal').textContent = formatYen(summary.subtotal);
     document.getElementById('summary-total-tax').textContent = formatYen(summary.totalTax);
     document.getElementById('summary-total').textContent = formatYen(summary.total);
@@ -1278,8 +1455,8 @@ function renderTaxSummary(summary, docType) {
 
     // 領収書の場合、収入印紙通知
     const stampNotice = document.getElementById('stamp-notice');
-    if (docType === 'receipt' && isRevenueStampRequired(summary.subtotal)) {
-        const stampAmount = getRevenueStampAmount(summary.subtotal);
+    if (docType === 'receipt' && isRevenueStampRequired(summary.subtotal, paymentMethod)) {
+        const stampAmount = getRevenueStampAmount(summary.subtotal, paymentMethod);
         stampNotice.innerHTML = `収入印紙が必要です（税抜金額 ${formatYen(summary.subtotal)}）→ 印紙税額: ${formatYen(stampAmount)}`;
         stampNotice.style.display = 'block';
     } else {
@@ -1291,13 +1468,29 @@ function renderTaxSummary(summary, docType) {
 // 帳票保存
 // ============================================================
 async function saveDocument() {
-  try {
-    const docType = editingDocId ? (await getFromStore('documents', editingDocId)).docType : currentDocType;
+    // 連打で二重に作らない（最初の await より前に印を立てる）
+    if (_savingDoc) return;
+    _savingDoc = true;
+    const btnSave = document.getElementById('btn-save-doc');
+    if (btnSave) btnSave.disabled = true;
+    try {
+        await saveDocumentInner();
+    } catch (e) {
+        console.error('saveDocument error:', e);
+        showToast('保存中にエラーが発生しました', 'error');
+    } finally {
+        _savingDoc = false;
+        if (btnSave) btnSave.disabled = false;
+    }
+}
+
+/** 編集画面の入力から、保存する帳票を組み立てる（id・番号・作成日時は除く） */
+async function buildDocFromEditor(docType) {
     const lineItems = getLineItemsFromEditor();
-    const taxSettings = await loadTaxSettings();
+    const companyInfo = await loadCompanyInfo();
+    const taxSettings = await loadEffectiveTaxSettings(companyInfo);
     const taxSummary = calculateTaxSummary(lineItems, taxSettings);
     const partnerId = document.getElementById('doc-partner').value;
-    const companyInfo = await loadCompanyInfo();
 
     // パートナースナップショット
     let partnerSnapshot = null;
@@ -1346,9 +1539,15 @@ async function saveDocument() {
     if (docType === 'receipt') {
         doc.receiptOf = document.getElementById('doc-receipt-of').value.trim();
         doc.paymentMethod = document.getElementById('doc-payment-method').value;
-        doc.revenueStampRequired = isRevenueStampRequired(taxSummary.subtotal);
-        doc.revenueStampAmount = getRevenueStampAmount(taxSummary.subtotal);
+        doc.revenueStampRequired = isRevenueStampRequired(taxSummary.subtotal, doc.paymentMethod);
+        doc.revenueStampAmount = getRevenueStampAmount(taxSummary.subtotal, doc.paymentMethod);
     }
+    return { doc, companyInfo };
+}
+
+async function saveDocumentInner() {
+    const docType = editorDocType || currentDocType;
+    const { doc, companyInfo } = await buildDocFromEditor(docType);
 
     // バリデーション
     const v = validateDocument(doc);
@@ -1360,6 +1559,10 @@ async function saveDocument() {
     if (editingDocId) {
         // 更新
         const existing = await getFromStore('documents', editingDocId);
+        if (!existing) {
+            showToast('この帳票は削除されています', 'error');
+            return;
+        }
         doc.id = editingDocId;
         doc.docNumber = existing.docNumber;
         doc.createdAt = existing.createdAt;
@@ -1369,51 +1572,68 @@ async function saveDocument() {
         doc.childDocIds = existing.childDocIds || [];
         await updateInStore('documents', doc);
     } else {
-        // 新規: 帳票番号を採番
         doc.id = generateId();
         doc.createdAt = new Date().toISOString();
         doc.childDocIds = [];
-
-        const numberFormat = await loadNumberFormat();
-        const fmt = numberFormat[docType] || {};
-        const fiscalStartMonth = (companyInfo.fiscalStartMonth || 4);
-        const fiscalYear = getFiscalYear(doc.issueDate, fiscalStartMonth);
-        const seqKey = `${docType}_${fiscalYear}`;
-
-        // アトミック採番
-        const tx = db.transaction(['doc_sequences', 'documents'], 'readwrite');
-        const seqStore = tx.objectStore('doc_sequences');
-        const docStore = tx.objectStore('documents');
-
-        const seqReq = seqStore.get(seqKey);
-        await new Promise((resolve, reject) => {
-            seqReq.onsuccess = () => {
-                const seq = seqReq.result || { id: seqKey, lastNumber: 0 };
-                const result = generateDocNumber(docType, seq.lastNumber, fmt, fiscalYear);
-                doc.docNumber = result.docNumber;
-                seq.lastNumber = result.nextNumber;
-                seqStore.put(seq);
-                docStore.add(doc);
-                resolve();
-            };
-            seqReq.onerror = () => reject(seqReq.error);
-            tx.oncomplete = () => {};
-            tx.onerror = () => reject(tx.error);
-        });
-
-        await new Promise((resolve, reject) => {
-            tx.oncomplete = resolve;
-            tx.onerror = () => reject(tx.error);
-        });
+        if (editorSource) {
+            doc.sourceDocId = editorSource.sourceDocId;
+            doc.sourceDocType = editorSource.sourceDocType;
+            doc.sourceDocNumber = editorSource.sourceDocNumber;
+        }
+        await insertDocumentWithNumber(doc, companyInfo);
     }
 
     document.getElementById('doc-editor-overlay').style.display = 'none';
     loadDocList();
     showToast('保存しました', 'success');
-  } catch (e) {
-    console.error('saveDocument error:', e);
-    showToast('保存中にエラーが発生しました', 'error');
-  }
+}
+
+/**
+ * 新しい帳票に番号を振って保存する。連番の読み書き・番号の重なりの確認・帳票の追加・
+ * 変換元の childDocIds の更新を、1つのトランザクションで行う。
+ * 発行日が空なら今日（ローカル）の年度で採番する。
+ */
+async function insertDocumentWithNumber(doc, companyInfo) {
+    const numberFormat = await loadNumberFormat();
+    const fmt = (numberFormat && numberFormat[doc.docType]) || {};
+    const fiscalStartMonth = companyInfo.fiscalStartMonth || 4;
+    const numberingDate = isValidDateString(doc.issueDate) ? doc.issueDate : formatLocalDate();
+    const fiscalYear = getFiscalYear(numberingDate, fiscalStartMonth);
+    const seqKey = `${doc.docType}_${fiscalYear}`;
+    const parentId = doc.sourceDocId || null;
+
+    await runWriteTx(['doc_sequences', 'documents'], (tx) => {
+        const seqStore = tx.objectStore('doc_sequences');
+        const docStore = tx.objectStore('documents');
+        const seqReq = seqStore.get(seqKey);
+        seqReq.onsuccess = () => {
+            let last = (seqReq.result && seqReq.result.lastNumber) || 0;
+            // 取り込んだ帳票などと番号が重なるときは、空いている番号まで進める
+            const tryNext = () => {
+                const r = generateDocNumber(doc.docType, last, fmt, fiscalYear);
+                const countReq = docStore.index('docNumber').count(r.docNumber);
+                countReq.onsuccess = () => {
+                    last = r.nextNumber;
+                    if (countReq.result > 0) { tryNext(); return; }
+                    doc.docNumber = r.docNumber;
+                    seqStore.put({ id: seqKey, lastNumber: last });
+                    docStore.add(doc);
+                    if (parentId) {
+                        const parentReq = docStore.get(parentId);
+                        parentReq.onsuccess = () => {
+                            const parent = parentReq.result;
+                            if (!parent) return; // 変換元が消えていても、変換元の情報は残して保存する
+                            const children = Array.isArray(parent.childDocIds) ? parent.childDocIds : [];
+                            if (!children.includes(doc.id)) {
+                                docStore.put({ ...parent, childDocIds: children.concat(doc.id) });
+                            }
+                        };
+                    }
+                };
+            };
+            tryNext();
+        };
+    });
 }
 
 async function editDocument(id) {
@@ -1424,7 +1644,7 @@ async function editDocument(id) {
         document.querySelectorAll('#doc-sub-tab-nav .sub-tab-btn').forEach(b => b.classList.remove('active'));
         const btn = document.querySelector(`#doc-sub-tab-nav .sub-tab-btn[data-doc-type="${doc.docType}"]`);
         if (btn) btn.classList.add('active');
-        openDocEditor(doc);
+        await openDocEditor(doc);
     }
 }
 
@@ -1435,19 +1655,16 @@ async function duplicateDocument(id) {
     const newDoc = { ...doc };
     delete newDoc.id;
     delete newDoc.docNumber;
+    delete newDoc.sourceDocId;
+    delete newDoc.sourceDocType;
+    delete newDoc.sourceDocNumber;
     newDoc.status = 'draft';
-    newDoc.sourceDocId = undefined;
-    newDoc.sourceDocType = undefined;
-    newDoc.sourceDocNumber = undefined;
     newDoc.childDocIds = [];
     newDoc.lineItems = (doc.lineItems || []).map(li => ({ ...li, id: generateId() }));
 
-    editingDocId = null;
     currentDocType = doc.docType;
-    openDocEditor(newDoc);
-    // 上書きして無採番状態に
-    document.getElementById('doc-number').value = '(自動採番)';
-    editingDocId = null;
+    // 番号欄・変換元の表示は openDocEditor が id の無い下書きとして描く（await して上書きの競合をなくす）
+    await openDocEditor(newDoc);
 }
 
 async function deleteDocument(id) {
@@ -1462,8 +1679,7 @@ async function deleteDocument(id) {
 // ============================================================
 // 帳票変換
 // ============================================================
-async function showConvertMenu(docId, event) {
-    event.stopPropagation();
+async function showConvertMenu(docId) {
     const doc = await getFromStore('documents', docId);
     if (!doc) return;
     const targets = CONVERSION_RULES[doc.docType] || [];
@@ -1485,19 +1701,12 @@ async function showConvertMenu(docId, event) {
 
 async function convertDocument(sourceDoc, targetDocType) {
     const companyInfo = await loadCompanyInfo();
-    const taxSettings = await loadTaxSettings();
+    const taxSettings = await loadEffectiveTaxSettings(companyInfo);
     const converted = buildConvertedDocument(sourceDoc, targetDocType, companyInfo, taxSettings);
 
-    // エディタで開く
+    // エディタで開く（変換元は openDocEditor が覚え、保存時に引き継ぐ）
     currentDocType = targetDocType;
-    editingDocId = null;
-    openDocEditor(converted);
-    document.getElementById('doc-number').value = '(自動採番)';
-
-    // 変換元リンクを表示
-    const sourceLink = document.getElementById('doc-source-link');
-    sourceLink.innerHTML = `この${DOC_TYPE_LABELS[targetDocType]}は${DOC_TYPE_LABELS[sourceDoc.docType]} <strong>${escapeHtml(sourceDoc.docNumber || '')}</strong> から作成されます`;
-    sourceLink.style.display = 'block';
+    await openDocEditor(converted);
 }
 
 function initDocEditorEvents() {
@@ -1513,6 +1722,9 @@ function initDocEditorEvents() {
     });
     const btnAddLine = document.getElementById('btn-add-line');
     if (btnAddLine) btnAddLine.addEventListener('click', () => addLineItem());
+    // 支払方法で印紙の要否が変わる（クレジットカード払いは不要）
+    const paymentMethod = document.getElementById('doc-payment-method');
+    if (paymentMethod) paymentMethod.addEventListener('change', () => recalculateTaxSummary());
 }
 
 // ============================================================
@@ -1577,7 +1789,7 @@ function generateA4PrintHtml(doc, displaySettings) {
         return `<tr>
             <td class="text-center">${i + 1}</td>
             <td>${escapeHtml(line.name)}${reducedMark}</td>
-            <td class="text-right">${line.quantity}</td>
+            <td class="text-right">${escapeHtml(numText(line.quantity, ''))}</td>
             <td class="text-center">${escapeHtml(line.unit || '')}</td>
             <td class="text-right">${formatCurrency(line.unitPrice)}</td>
             <td class="text-right">${formatCurrency(line.amount)}</td>
@@ -1693,6 +1905,7 @@ function generateReceiptPrintHtml(doc, displaySettings) {
         <div class="print-receipt-tax-detail">${taxDetailHtml}</div>
         ${doc.receiptOf ? `<div class="print-receipt-but">但し ${escapeHtml(doc.receiptOf)}として</div>` : ''}
         <div class="print-receipt-statement">上記正に領収いたしました</div>
+        ${doc.paymentMethod === 'credit_card' ? '<div class="print-receipt-payment">クレジットカード利用</div>' : ''}
         ${stampHtml}
         <div class="print-receipt-seller">
             <div><strong>${escapeHtml(seller.companyName || '')}</strong> ${sealHtml}</div>
@@ -1720,7 +1933,7 @@ async function showDocDetail(id) {
     const dateStr = displaySettings.dateFormat === 'japanese' ?
         formatDateJapanese(doc.issueDate) : (doc.issueDate || '');
     const statusLabel = STATUS_LABELS[doc.status] || '下書き';
-    const statusClass = 'status-' + (doc.status || 'draft');
+    const statusClass = statusClassOf(doc.status);
 
     // 基本情報セクション
     let html = `<div class="doc-detail-section">
@@ -1774,7 +1987,7 @@ async function showDocDetail(id) {
                 <td class="text-center">${i + 1}</td>
                 <td>${escapeHtml(line.name || '')}</td>
                 <td>${escapeHtml(line.description || '')}</td>
-                <td class="text-right">${line.quantity}</td>
+                <td class="text-right">${escapeHtml(numText(line.quantity, ''))}</td>
                 <td class="text-center">${escapeHtml(line.unit || '')}</td>
                 <td class="text-right">${formatCurrency(line.unitPrice)}</td>
                 <td class="text-center">${taxLabel}</td>
@@ -1980,12 +2193,13 @@ async function exportData() {
             partners: await getAllFromStore('partners'),
             items: await getAllFromStore('items'),
             documents: await getAllFromStore('documents'),
+            // 連番も書き出す（取り込み先で帳票番号が重ならないように）
+            docSequences: await getAllFromStore('doc_sequences'),
             settings: {}
         };
 
         // 設定を収集
-        const settingKeys = ['company_info', 'tax_settings', 'number_format', 'display_settings'];
-        for (const key of settingKeys) {
+        for (const key of EXPORT_SETTING_KEYS) {
             const val = await getSetting(key);
             if (val) data.settings[key] = val;
         }
@@ -2016,67 +2230,154 @@ async function exportData() {
     }
 }
 
-async function importData(event) {
-    const file = event.target.files[0];
-    if (!file) return;
+/**
+ * 検証済みのデータを1つのトランザクションで取り込む。
+ * 既存の id 読み出し・親の存在確認・書き込みを同じトランザクションの中で行い、
+ * 途中で失敗すれば何も書かれない。
+ * - 同じ id の既存データはスキップ（上書きしない）
+ * - 取引先コード・品目コードが既存と重なれば振り直す
+ * - 帳票の取引先が（確認の間に別タブで消されるなどして）無ければ、全体を取り消す
+ * - 連番は取り込み後の帳票と連番から作り直す
+ * @param {Object} data - validateImportData の data
+ * @param {{keepExistingSettings?: boolean, markSampleLoaded?: boolean}} [options]
+ * @returns {Promise<{partners:number, items:number, documents:number, settings:number}>}
+ */
+async function importAllData(data, options) {
+    const opts = options || {};
+    const added = { partners: 0, items: 0, documents: 0, settings: 0 };
+    let failure = null;
+    try {
+        await runWriteTx(ALL_STORES, (tx) => {
+            const read = {};
+            let pending = ALL_STORES.length;
+            ALL_STORES.forEach((name) => {
+                const req = tx.objectStore(name).getAll();
+                req.onsuccess = () => {
+                    read[name] = req.result;
+                    if (--pending === 0) writeImport(tx, read);
+                };
+            });
+        });
+    } catch (e) {
+        throw failure || e;
+    }
+    return added;
 
-    const text = await file.text();
+    function writeImport(tx, read) {
+        try {
+            const partnerIds = new Set(read.partners.map(p => p.id));
+            const partnerCodes = read.partners.map(p => p.partnerCode);
+            for (const p of data.partners) {
+                if (partnerIds.has(p.id)) continue;
+                const rec = { ...p };
+                if (!rec.partnerCode || partnerCodes.includes(rec.partnerCode)) {
+                    rec.partnerCode = generatePartnerCode(partnerCodes);
+                }
+                partnerCodes.push(rec.partnerCode);
+                partnerIds.add(rec.id);
+                tx.objectStore('partners').put(rec);
+                added.partners++;
+            }
+
+            const itemIds = new Set(read.items.map(i => i.id));
+            const itemCodes = read.items.map(i => i.itemCode);
+            for (const item of data.items) {
+                if (itemIds.has(item.id)) continue;
+                const rec = { ...item };
+                if (!rec.itemCode || itemCodes.includes(rec.itemCode)) {
+                    rec.itemCode = generateItemCode(itemCodes);
+                }
+                itemCodes.push(rec.itemCode);
+                itemIds.add(rec.id);
+                tx.objectStore('items').put(rec);
+                added.items++;
+            }
+
+            const docIds = new Set(read.documents.map(d => d.id));
+            const finalDocs = read.documents.slice();
+            for (const doc of data.documents) {
+                if (docIds.has(doc.id)) continue;
+                if (doc.partnerId && !partnerIds.has(doc.partnerId)) {
+                    throw new Error(`帳票「${doc.docNumber || doc.id}」の取引先が見つかりません（別の画面で削除された可能性があります）`);
+                }
+                docIds.add(doc.id);
+                finalDocs.push(doc);
+                tx.objectStore('documents').put(doc);
+                added.documents++;
+            }
+
+            const existingSettings = new Map(read.app_settings.map(r => [r.id, r.value]));
+            for (const [key, value] of Object.entries(data.settings || {})) {
+                if (opts.keepExistingSettings && existingSettings.has(key)) continue;
+                tx.objectStore('app_settings').put({ id: key, value });
+                existingSettings.set(key, value);
+                added.settings++;
+            }
+            if (opts.markSampleLoaded) {
+                tx.objectStore('app_settings').put({ id: SAMPLE_LOADED_KEY, value: true });
+            }
+
+            const companyInfo = existingSettings.get('company_info') || {};
+            const sequences = rebuildDocSequences(
+                finalDocs, read.doc_sequences.concat(data.docSequences || []), companyInfo.fiscalStartMonth || 4);
+            sequences.forEach(seq => tx.objectStore('doc_sequences').put(seq));
+        } catch (error) {
+            failure = error;
+            tx.abort();
+        }
+    }
+}
+
+function refreshAllViews() {
+    loadDocList();
+    loadPartnerList();
+    loadItemList();
+}
+
+async function importData(event) {
+    const input = event.target;
+    const file = input.files[0];
+    if (!file) return;
+    // 同じファイルを選び直せるよう、先にリセットする
+    const resetInput = () => { input.value = ''; };
+    const fail = (message) => {
+        showToast('インポートに失敗しました: ' + message + '（何も取り込んでいません）', 'error');
+        resetInput();
+    };
+
+    const sizeError = checkImportFileSize(file.size);
+    if (sizeError) { fail(sizeError); return; }
+
     let data;
     try {
-        data = JSON.parse(text);
+        data = JSON.parse(await file.text());
     } catch {
-        showToast('JSONファイルの形式が不正です', 'error');
-        event.target.value = '';
+        fail('JSONファイルの形式が不正です');
         return;
     }
 
-    const v = validateImportData(data);
-    if (!v.valid) {
-        showToast('インポートエラー: ' + v.errors.join(', '), 'error');
-        event.target.value = '';
-        return;
-    }
+    const existingPartnerIds = (await getAllFromStore('partners')).map(p => p.id);
+    const v = validateImportData(data, { existingPartnerIds });
+    if (!v.valid) { fail(v.errors.join(' / ')); return; }
+    resetInput();
 
     const msg = `以下のデータをインポートします:\n` +
         `- 取引先: ${v.counts.partners}件\n` +
         `- 品目: ${v.counts.items}件\n` +
         `- 帳票: ${v.counts.documents}件\n` +
         `- 設定: ${v.counts.settings}件\n\n` +
-        `既存データとマージされます。続行しますか？`;
+        `同じIDの既存データはそのまま残し（上書きしません）、設定は置き換えます。続行しますか？`;
 
     showConfirm(msg, async () => {
         try {
-            if (data.partners) {
-                for (const p of data.partners) {
-                    await updateInStore('partners', p);
-                }
-            }
-            if (data.items) {
-                for (const item of data.items) {
-                    await updateInStore('items', item);
-                }
-            }
-            if (data.documents) {
-                for (const doc of data.documents) {
-                    await updateInStore('documents', doc);
-                }
-            }
-            if (data.settings) {
-                for (const [key, value] of Object.entries(data.settings)) {
-                    await saveSetting(key, value);
-                }
-            }
-            showToast('インポートが完了しました', 'success');
-            loadDocList();
-            loadPartnerList();
-            loadItemList();
+            const added = await importAllData(v.data);
+            showToast(`インポートが完了しました（取引先${added.partners}件、品目${added.items}件、帳票${added.documents}件を追加）`, 'success');
+            await loadSettings();
         } catch (err) {
-            showToast('インポート中にエラーが発生しました: ' + err.message, 'error');
+            showToast('インポートに失敗しました: ' + err.message + '（何も取り込んでいません）', 'error');
         }
+        refreshAllViews();
     });
-
-    // ファイル選択をリセット
-    event.target.value = '';
 }
 
 function updateSampleImportAvailability() {
@@ -2092,33 +2393,23 @@ function updateSampleImportAvailability() {
     }
 }
 
+/** サンプルを取得して検証する。失敗すれば例外 */
+async function fetchSampleData() {
+    const response = await fetch('/sample_data.json', { cache: 'no-store' });
+    if (!response.ok) throw new Error('ダウンロードに失敗しました (HTTP ' + response.status + ')');
+    const existingPartnerIds = (await getAllFromStore('partners')).map(p => p.id);
+    const v = validateImportData(await response.json(), { existingPartnerIds });
+    if (!v.valid) throw new Error(v.errors.join('\n'));
+    return v.data;
+}
+
+/** 初回だけサンプルを読み込む（読み込んだ印を残し、全データ削除の後に戻さない）。読み込んだら true */
 async function autoLoadSampleData() {
-    const response = await fetch('/sample_data.json');
-    if (!response.ok) return;
-    const data = await response.json();
-    const v = validateImportData(data);
-    if (!v.valid) return;
-
-    for (const p of (data.partners || [])) {
-        const existing = await getFromStore('partners', p.id);
-        if (!existing) await updateInStore('partners', p);
-    }
-    for (const item of (data.items || [])) {
-        const existing = await getFromStore('items', item.id);
-        if (!existing) await updateInStore('items', item);
-    }
-    for (const doc of (data.documents || [])) {
-        const existing = await getFromStore('documents', doc.id);
-        if (!existing) await updateInStore('documents', doc);
-    }
-    for (const [key, value] of Object.entries(data.settings || {})) {
-        const existing = await getSetting(key);
-        if (existing === null) await saveSetting(key, value);
-    }
-
-    loadDocList();
-    loadPartnerList();
-    loadItemList();
+    if (await getSetting(SAMPLE_LOADED_KEY)) return false;
+    const data = await fetchSampleData();
+    await importAllData(data, { keepExistingSettings: true, markSampleLoaded: true });
+    refreshAllViews();
+    return true;
 }
 
 async function importSampleData() {
@@ -2138,46 +2429,13 @@ async function importSampleData() {
             msgEl.textContent = 'サンプルデータをダウンロード中...';
             msgEl.style.color = '';
             try {
-                const response = await fetch('/sample_data.json');
-                if (!response.ok) throw new Error('ダウンロードに失敗しました (HTTP ' + response.status + ')');
-                const data = await response.json();
-
-                const v = validateImportData(data);
-                if (!v.valid) throw new Error(v.errors.join('\n'));
-
+                const data = await fetchSampleData();
                 msgEl.textContent = 'インポート中...';
-
-                let counts = { partners: 0, items: 0, documents: 0, settings: 0 };
-                if (data.partners) {
-                    for (const p of data.partners) {
-                        const existing = await getFromStore('partners', p.id);
-                        if (!existing) { await updateInStore('partners', p); counts.partners++; }
-                    }
-                }
-                if (data.items) {
-                    for (const item of data.items) {
-                        const existing = await getFromStore('items', item.id);
-                        if (!existing) { await updateInStore('items', item); counts.items++; }
-                    }
-                }
-                if (data.documents) {
-                    for (const doc of data.documents) {
-                        const existing = await getFromStore('documents', doc.id);
-                        if (!existing) { await updateInStore('documents', doc); counts.documents++; }
-                    }
-                }
-                if (data.settings) {
-                    for (const [key, value] of Object.entries(data.settings)) {
-                        const existing = await getSetting(key);
-                        if (existing === null) { await saveSetting(key, value); counts.settings++; }
-                    }
-                }
-
+                const counts = await importAllData(data, { keepExistingSettings: true, markSampleLoaded: true });
                 msgEl.textContent = 'インポート完了: 取引先' + counts.partners + '件、品目' + counts.items + '件、帳票' + counts.documents + '件';
                 msgEl.style.color = 'var(--success, green)';
-                loadDocList();
-                loadPartnerList();
-                loadItemList();
+                await loadSettings();
+                refreshAllViews();
             } catch (error) {
                 msgEl.textContent = 'サンプルデータのインポートに失敗しました: ' + error.message;
                 msgEl.style.color = 'var(--danger)';
@@ -2190,15 +2448,18 @@ async function importSampleData() {
 
 async function deleteAllData() {
     showConfirm('すべてのデータを削除しますか？\nこの操作は取り消せません。', async () => {
-        await clearStore('partners');
-        await clearStore('items');
-        await clearStore('documents');
-        await clearStore('doc_sequences');
-        await clearStore('app_settings');
-        showToast('すべてのデータを削除しました', 'success');
-        loadDocList();
-        loadPartnerList();
-        loadItemList();
+        try {
+            // 1つのトランザクションで消し、サンプルを読み込んだ印だけは残す（再読込でサンプルを戻さない）
+            await runWriteTx(ALL_STORES, (tx) => {
+                ALL_STORES.forEach(name => tx.objectStore(name).clear());
+                tx.objectStore('app_settings').put({ id: SAMPLE_LOADED_KEY, value: true });
+            });
+            showToast('すべてのデータを削除しました', 'success');
+        } catch (e) {
+            showToast('削除中にエラーが発生しました: ' + e.message, 'error');
+        }
+        await loadSettings();
+        refreshAllViews();
     });
 }
 
@@ -2407,6 +2668,41 @@ function initVersionInfo() {
 }
 
 // ============================================================
+// 一覧・明細のボタン（data-action の委譲。インラインの onclick は CSP で動かない）
+// ============================================================
+const ACTION_HANDLERS = {
+    'partner-detail': (id) => showPartnerDetail(id),
+    'partner-edit': (id) => editPartner(id),
+    'partner-delete': (id) => deletePartner(id),
+    'item-detail': (id) => showItemDetail(id),
+    'item-edit': (id) => editItem(id),
+    'item-delete': (id) => deleteItem(id),
+    'doc-detail': (id) => showDocDetail(id),
+    'doc-edit': (id) => editDocument(id),
+    'doc-duplicate': (id) => duplicateDocument(id),
+    'doc-convert': (id) => showConvertMenu(id),
+    'doc-print': (id) => printDocument(id),
+    'doc-delete': (id) => deleteDocument(id),
+    'open-source-doc': (id) => editDocument(id),
+    'remove-line': (id, el) => removeLineItem(el)
+};
+
+function initActionDelegation() {
+    document.addEventListener('click', (event) => {
+        const el = event.target.closest('[data-action]');
+        if (!el) return;
+        const handler = ACTION_HANDLERS[el.dataset.action];
+        if (!handler) return;
+        event.preventDefault();
+        event.stopPropagation();
+        Promise.resolve(handler(el.dataset.id, el)).catch((e) => {
+            console.error('[Pado] action failed:', el.dataset.action, e);
+            showToast('操作中にエラーが発生しました: ' + e.message, 'error');
+        });
+    });
+}
+
+// ============================================================
 // 初期化
 // ============================================================
 async function initApp() {
@@ -2425,18 +2721,22 @@ async function initApp() {
         initToast, initTabs, initSettingsEvents, initPartnerEvents,
         initPartnerDetailEvents, initItemEvents, initItemDetailEvents,
         initDocListEvents, initDocEditorEvents, initDocDetailEvents,
-        initConfirmDialog, initScrollTop, initVersionInfo, initUpdateBanner
+        initConfirmDialog, initScrollTop, initVersionInfo, initUpdateBanner,
+        initActionDelegation
     ];
     for (const fn of initFns) {
         try { fn(); } catch (e) { console.warn('[Pado] init skip:', fn.name, e); }
     }
 
-    // Phase 1: 並列DB読み出し
-    const [displaySettings, allDocs, allPartners] = await Promise.all([
+    // Phase 1: 並列DB読み出し（1つ失敗しても起動を止めない）
+    const [dsResult, docsResult, partnersResult] = await Promise.allSettled([
         loadDisplaySettings(),
         getAllFromStore('documents'),
         getAllFromStore('partners')
     ]);
+    const displaySettings = dsResult.status === 'fulfilled' ? dsResult.value : normalizeDisplaySettings(null);
+    const allDocs = docsResult.status === 'fulfilled' ? docsResult.value : [];
+    const allPartners = partnersResult.status === 'fulfilled' ? partnersResult.value : [];
 
     // Phase 2: データを使ってUI描画
     try {
@@ -2445,8 +2745,7 @@ async function initApp() {
         switchDocSubTab(currentDocType, displaySettings);
 
         // 初回判定（事前取得データを使用、追加DBアクセスなし）
-        if (allDocs.length === 0 && allPartners.length === 0) {
-            await autoLoadSampleData();
+        if (allDocs.length === 0 && allPartners.length === 0 && await autoLoadSampleData()) {
             showToast('サンプルデータを読み込みました。ご自身のデータで始める場合は、設定タブの「全データ削除」からリセットできます。', 'info');
         }
     } catch (e) {

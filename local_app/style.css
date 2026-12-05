@@ -470,6 +470,9 @@ a.btn { text-decoration: none; }
 .status-sent { background: #e0e7ff; color: #4338ca; }
 .status-accepted { background: var(--success-light); color: var(--success); }
 .status-void { background: var(--danger-light); color: var(--danger); }
+/* 旧版で保存された帳票のステータス（画面では選べない） */
+.status-paid { background: var(--success-light); color: var(--success); }
+.status-cancelled { background: var(--danger-light); color: var(--danger); }
 
 /* ============================================================
    取引先一覧（カード形式）
@@ -1290,6 +1293,11 @@ a.btn { text-decoration: none; }
         margin-bottom: 8px;
     }
     .print-receipt-statement {
+        text-align: center;
+        font-size: 10pt;
+        margin-bottom: 12px;
+    }
+    .print-receipt-payment {
         text-align: center;
         font-size: 10pt;
         margin-bottom: 12px;
