@@ -33,7 +33,16 @@ const {
     DOC_TYPE_LABELS,
     CONVERSION_RULES,
     buildConvertedDocument,
-    formatSealText
+    formatSealText,
+    checkImportFileSize,
+    parseDateOnly,
+    isValidDateString,
+    formatLocalDate,
+    resolveTaxSettings,
+    rebuildDocSequences,
+    normalizeDisplaySettings,
+    DOC_STATUS_LABELS,
+    SELECTABLE_DOC_STATUSES
 } = require('./pado.calc.js');
 
 // ============================================================
@@ -336,6 +345,7 @@ describe('帳票番号生成 (UT-DN)', () => {
 // 3-3. 収入印紙 (UT-ST-001〜018)
 // ============================================================
 describe('収入印紙税額判定 (UT-ST)', () => {
+    // 国税庁 No.7141 印紙税額の一覧表（第17号文書・売上代金の受取書。令和8年4月1日現在）の全段の境界
     test.each([
         ['UT-ST-001', 30000, false, 0],
         ['UT-ST-002', 49999, false, 0],
@@ -347,17 +357,37 @@ describe('収入印紙税額判定 (UT-ST)', () => {
         ['UT-ST-008', 2000001, true, 600],
         ['UT-ST-009', 3000001, true, 1000],
         ['UT-ST-010', 5000001, true, 2000],
-        ['UT-ST-011', 10000001, true, 6000],
+        ['UT-ST-011', 10000001, true, 4000],
         ['UT-ST-012', 30000001, true, 10000],
         ['UT-ST-013', 50000001, true, 20000],
         ['UT-ST-014', 100000001, true, 40000],
         ['UT-ST-015', 200000001, true, 60000],
         ['UT-ST-016', 300000001, true, 100000],
-        ['UT-ST-017', 500000001, true, 200000],
+        ['UT-ST-017', 500000001, true, 150000],
         ['UT-ST-018', 0, false, 0],
+        ['UT-ST-019', 3000000, true, 600],
+        ['UT-ST-020', 5000000, true, 1000],
+        ['UT-ST-021', 10000000, true, 2000],
+        ['UT-ST-022', 20000000, true, 4000],
+        ['UT-ST-023', 20000001, true, 6000],
+        ['UT-ST-024', 30000000, true, 6000],
+        ['UT-ST-025', 50000000, true, 10000],
+        ['UT-ST-026', 100000000, true, 20000],
+        ['UT-ST-027', 200000000, true, 40000],
+        ['UT-ST-028', 300000000, true, 60000],
+        ['UT-ST-029', 500000000, true, 100000],
+        ['UT-ST-030', 1000000000, true, 150000],
+        ['UT-ST-031', 1000000001, true, 200000],
     ])('%s: 金額=%d → required=%s, amount=%d', (id, amount, expectedRequired, expectedAmount) => {
         expect(isRevenueStampRequired(amount)).toBe(expectedRequired);
         expect(getRevenueStampAmount(amount)).toBe(expectedAmount);
+    });
+
+    test('UT-ST-032: クレジットカード払いの領収書は金額にかかわらず印紙不要', () => {
+        expect(isRevenueStampRequired(60000, 'credit_card')).toBe(false);
+        expect(getRevenueStampAmount(60000, 'credit_card')).toBe(0);
+        expect(isRevenueStampRequired(60000, 'cash')).toBe(true);
+        expect(getRevenueStampAmount(60000, 'bank_transfer')).toBe(200);
     });
 });
 
@@ -589,7 +619,7 @@ describe('帳票バリデーション (UT-VD)', () => {
     });
 
     test('UT-VD-006: 備考が2000文字超', () => {
-        const result = validateDocument({ ...baseDoc, memo: 'あ'.repeat(2001) });
+        const result = validateDocument({ ...baseDoc, notes: 'あ'.repeat(2001) });
         expect(result.valid).toBe(false);
         expect(result.errors).toContain('備考は2000文字以内にしてください');
     });
@@ -679,48 +709,187 @@ describe('明細行バリデーション (UT-VL)', () => {
 // 3-5f. インポートデータバリデーション (UT-IMP-001〜006)
 // ============================================================
 describe('インポートデータバリデーション (UT-IMP)', () => {
+    const validPartner = { id: 'p1', partnerCode: 'P0001', name: 'テスト', partnerType: 'customer' };
+    const validItem = { id: 'i1', itemCode: 'I0001', name: '品目', defaultUnitPrice: 1000, unit: '式', taxRateType: 'standard', sortOrder: 1 };
+    const validDoc = {
+        id: 'd1', docType: 'invoice', docNumber: 'INV-2026-0001', status: 'issued', issueDate: '2026-04-01',
+        partnerId: 'p1', partnerSnapshot: { name: 'テスト', honorific: '御中' },
+        lineItems: [{ id: 'l1', sortOrder: 1, name: '作業', description: '', quantity: 1.5, unit: '式', unitPrice: 1000, taxRateType: 'standard', amount: 1500 }],
+        taxSummary: { subtotal: 1500, taxDetails: [{ rateType: 'standard', rate: 0.1, taxableAmount: 1500, taxAmount: 150 }], totalTax: 150, total: 1650 },
+        notes: '', internalMemo: '', childDocIds: [], createdAt: '2026-04-01T00:00:00.000Z', updatedAt: '2026-04-01T00:00:00.000Z'
+    };
+    const base = (over = {}) => ({
+        appName: 'pado', version: '1.0.0', exportedAt: '2026-04-01T00:00:00.000Z',
+        partners: [validPartner], items: [validItem], documents: [validDoc],
+        settings: { tax_settings: { standardRate: 0.1, reducedRate: 0.08, roundingMethod: 'floor', calcMethod: 'per_total' } },
+        ...over
+    });
+
     test('UT-IMP-001: 正常なデータ', () => {
-        const data = {
-            appName: 'pado',
-            partners: [{ id: '1', name: 'テスト' }],
-            items: [{ id: '1', name: '品目' }],
-            documents: [{ id: '1' }],
-            settings: { tax: {} }
-        };
-        const result = validateImportData(data);
+        const result = validateImportData(base());
         expect(result.valid).toBe(true);
-        expect(result.counts.partners).toBe(1);
+        expect(result.counts).toEqual({ partners: 1, items: 1, documents: 1, settings: 1, sequences: 0 });
+        expect(result.data.documents[0].lineItems[0].quantity).toBe(1.5);
     });
 
     test('UT-IMP-002: appName不一致', () => {
-        const data = { appName: 'other', partners: [], items: [], documents: [] };
-        const result = validateImportData(data);
+        const result = validateImportData(base({ appName: 'other' }));
         expect(result.valid).toBe(false);
         expect(result.errors).toContain('pado形式ではありません');
     });
 
     test('UT-IMP-003: null入力', () => {
         expect(validateImportData(null).valid).toBe(false);
+        expect(validateImportData([]).valid).toBe(false);
     });
 
     test('UT-IMP-004: partnersが配列でない', () => {
-        const data = { appName: 'pado', partners: 'not-array', items: [], documents: [] };
-        expect(validateImportData(data).valid).toBe(false);
+        expect(validateImportData(base({ partners: 'not-array' })).valid).toBe(false);
     });
 
     test('UT-IMP-005: itemsが配列でない', () => {
-        const data = { appName: 'pado', partners: [], items: 'not-array', documents: [] };
-        expect(validateImportData(data).valid).toBe(false);
+        expect(validateImportData(base({ items: 'not-array' })).valid).toBe(false);
     });
 
     test('UT-IMP-006: documentsが配列でない', () => {
-        const data = { appName: 'pado', partners: [], items: [], documents: 'not-array' };
-        expect(validateImportData(data).valid).toBe(false);
+        expect(validateImportData(base({ documents: 'not-array' })).valid).toBe(false);
     });
 
-    test('不正な取引先データ', () => {
-        const data = { partners: [{ name: 'テスト' }] };
-        expect(validateImportData(data).valid).toBe(false);
+    test('UT-IMP-007: idの無い取引先・nullの要素・空の帳票は拒否（例外にしない）', () => {
+        expect(validateImportData(base({ partners: [{ name: 'テスト', partnerType: 'customer' }] })).valid).toBe(false);
+        expect(validateImportData(base({ partners: [null] })).valid).toBe(false);
+        expect(validateImportData(base({ documents: [{}] })).valid).toBe(false);
+        expect(validateImportData(base({ partners: [{ id: 1, name: 123 }] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-101: 属性やHTMLを壊す値（ステータス・数量・表示順・id）を拒否する', () => {
+        const cases = [
+            base({ documents: [{ ...validDoc, status: 'draft" onmouseover="x' }] }),
+            base({ documents: [{ ...validDoc, lineItems: [{ ...validDoc.lineItems[0], quantity: '<img src=x onerror=alert(1)>' }] }] }),
+            base({ documents: [{ ...validDoc, lineItems: [{ ...validDoc.lineItems[0], unitPrice: '1" autofocus onfocus="x' }] }] }),
+            base({ items: [{ ...validItem, sortOrder: '<img src=x>' }] }),
+            base({ partners: [{ ...validPartner, id: "p1');alert(1);('" }] }),
+            base({ documents: [{ ...validDoc, sourceDocId: "x');alert(1);('" }] })
+        ];
+        for (const c of cases) {
+            const r = validateImportData(c);
+            expect(r.valid).toBe(false);
+        }
+    });
+
+    test('UT-IMP-102: 数値は有限・範囲内・単価は整数・数量は小数第2位まで', () => {
+        const line = validDoc.lineItems[0];
+        const bad = [
+            { ...line, quantity: Infinity }, { ...line, quantity: -1 }, { ...line, quantity: 1.234 },
+            { ...line, unitPrice: 100.5 }, { ...line, unitPrice: NaN }, { ...line, unitPrice: -1 },
+            { ...line, amount: 'x' }, { ...line, taxRateType: 'luxury' }
+        ];
+        for (const l of bad) {
+            expect(validateImportData(base({ documents: [{ ...validDoc, lineItems: [l] }] })).valid).toBe(false);
+        }
+        expect(validateImportData(base({ items: [{ ...validItem, defaultUnitPrice: 100.5 }] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-103: 列挙値（帳票種別・ステータス・税区分・支払方法）', () => {
+        for (const status of ['draft', 'issued', 'sent', 'accepted', 'void', 'paid', 'cancelled']) {
+            expect(validateImportData(base({ documents: [{ ...validDoc, status }] })).valid).toBe(true);
+        }
+        expect(validateImportData(base({ documents: [{ ...validDoc, docType: 'memo' }] })).valid).toBe(false);
+        expect(validateImportData(base({ documents: [{ ...validDoc, paymentMethod: 'bitcoin' }] })).valid).toBe(false);
+        expect(validateImportData(base({ partners: [{ ...validPartner, partnerType: 'friend' }] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-104: 日付は実在する YYYY-MM-DD か空', () => {
+        expect(validateImportData(base({ documents: [{ ...validDoc, issueDate: '' }] })).valid).toBe(true);
+        expect(validateImportData(base({ documents: [{ ...validDoc, issueDate: '2026-02-30' }] })).valid).toBe(false);
+        expect(validateImportData(base({ documents: [{ ...validDoc, dueDate: '<b>' }] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-105: 文字数の上限（備考2000文字）', () => {
+        expect(validateImportData(base({ documents: [{ ...validDoc, notes: 'あ'.repeat(2001) }] })).valid).toBe(false);
+        expect(validateImportData(base({ partners: [{ ...validPartner, name: 'あ'.repeat(101) }] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-106: 同じファイルの中の id・取引先コード・品目コードの重複を拒否', () => {
+        expect(validateImportData(base({ partners: [validPartner, { ...validPartner }] })).valid).toBe(false);
+        expect(validateImportData(base({ partners: [validPartner, { ...validPartner, id: 'p2' }] })).valid).toBe(false);
+        expect(validateImportData(base({ items: [validItem, { ...validItem, id: 'i2' }] })).valid).toBe(false);
+        expect(validateImportData(base({ documents: [validDoc, { ...validDoc }] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-107: 帳票の取引先は、ファイル内か既存にあること', () => {
+        const orphan = base({ partners: [], documents: [validDoc] });
+        expect(validateImportData(orphan).valid).toBe(false);
+        expect(validateImportData(orphan, { existingPartnerIds: ['p1'] }).valid).toBe(true);
+        expect(validateImportData(base({ documents: [{ ...validDoc, partnerId: '' }] })).valid).toBe(true);
+    });
+
+    test('UT-IMP-108: 設定は既知のキーと値だけ（壊れた表示設定・桁数で起動不能にしない）', () => {
+        const bad = [
+            { display_settings: { defaultDocType: '"]x' } },
+            { display_settings: { hiddenDocTypes: 'estimate' } },
+            { display_settings: { hiddenDocTypes: ['receipt'] } },
+            { number_format: { invoice: { prefix: 'INV', separator: '-', includeYear: true, digits: 1e9 } } },
+            { number_format: { invoice: { separator: '/' } } },
+            { tax_settings: { standardRate: 'x' } },
+            { tax_settings: { roundingMethod: 'bankers' } },
+            { company_info: { fiscalStartMonth: 13 } },
+            { unknown_key: {} },
+            'bad'
+        ];
+        for (const settings of bad) {
+            expect(validateImportData(base({ settings })).valid).toBe(false);
+        }
+        const ok = validateImportData(base({ settings: {
+            display_settings: { defaultDocType: 'invoice', dateFormat: 'western', showSeal: false, showBank: true, estimateValidDays: 14, hiddenDocTypes: ['purchase_slip'] },
+            number_format: { invoice: { prefix: 'INV', separator: '', includeYear: false, digits: 6 } }
+        } }));
+        expect(ok.valid).toBe(true);
+        expect(ok.data.settings.number_format.invoice.separator).toBe('');
+    });
+
+    test('UT-IMP-109: 連番（doc_sequences）を検証して返す', () => {
+        const r = validateImportData(base({ docSequences: [{ id: 'invoice_2026', lastNumber: 3 }] }));
+        expect(r.valid).toBe(true);
+        expect(r.data.docSequences).toEqual([{ id: 'invoice_2026', lastNumber: 3 }]);
+        expect(validateImportData(base({ docSequences: [{ id: 'invoice_2026', lastNumber: -1 }] })).valid).toBe(false);
+        expect(validateImportData(base({ docSequences: 'x' })).valid).toBe(false);
+    });
+
+    test('UT-IMP-110: 未知のキー・__proto__ は落とし、既知の項目だけを返す', () => {
+        const evil = JSON.parse('{"id":"p9","partnerCode":"P0009","name":"x","partnerType":"customer","__proto__":{"polluted":1},"extra":"y"}');
+        const r = validateImportData(base({ partners: [evil], documents: [] }));
+        expect(r.valid).toBe(true);
+        const p = r.data.partners[0];
+        expect(Object.prototype.hasOwnProperty.call(p, 'extra')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(p, '__proto__')).toBe(false);
+        expect(({}).polluted).toBeUndefined();
+    });
+
+    test('UT-IMP-111: エラーは先頭の5件まで、場所が分かる形で返す', () => {
+        const partners = Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, name: '', partnerType: 'customer' }));
+        const r = validateImportData(base({ partners, documents: [] }));
+        expect(r.valid).toBe(false);
+        expect(r.errors.length).toBe(5);
+        expect(r.errors[0]).toContain('取引先の1件目（partners[0]）');
+    });
+
+    test('UT-IMP-112: 件数の上限を超えると拒否', () => {
+        const lines = Array.from({ length: 1001 }, (_, i) => ({ ...validDoc.lineItems[0], id: `l${i}` }));
+        expect(validateImportData(base({ documents: [{ ...validDoc, lineItems: lines }] })).valid).toBe(false);
+    });
+
+    test('UT-IMP-113: ファイルの大きさの上限（読む前に判定）', () => {
+        expect(checkImportFileSize(1024)).toBeNull();
+        expect(checkImportFileSize(50 * 1024 * 1024)).toBeNull();
+        expect(checkImportFileSize(50 * 1024 * 1024 + 1)).toMatch(/大きすぎます/);
+        expect(checkImportFileSize(NaN)).toMatch(/大きすぎます/);
+    });
+
+    test('UT-IMP-114: 取引先コードの無い取引先は通し、空のままにする（取り込み時に採番する）', () => {
+        const r = validateImportData(base({ partners: [{ id: 'p1', name: 'x', partnerType: 'customer' }] }));
+        expect(r.valid).toBe(true);
+        expect(r.data.partners[0].partnerCode).toBeUndefined();
     });
 });
 
@@ -1093,5 +1262,233 @@ describe('formatSealText', () => {
 
     test('サロゲートペア文字を正しく扱う', () => {
         expect(formatSealText('𠮷野家店', 2)).toBe('𠮷野\n家店');
+    });
+});
+
+// ============================================================
+// 改修（2026-12）: 計算・日付・ステータス・採番・サンプル
+// ============================================================
+describe('明細金額の浮動小数誤差 (UT-LA)', () => {
+    test.each([
+        ['UT-LA-001', 0.29, 100, 29],
+        ['UT-LA-002', 1.15, 100, 115],
+        ['UT-LA-003', 2.01, 300, 603],
+        ['UT-LA-004', 0.07, 100, 7],
+        ['UT-LA-005', 1.5, 333, 499],
+        ['UT-LA-006', 99999.99, 1000000, 99999990000]
+    ])('%s: %d × %d = %d', (id, q, p, expected) => {
+        expect(calcLineAmount(q, p)).toBe(expected);
+    });
+});
+
+describe('消費税の端数処理は税率ごとに1回 (UT-RND)', () => {
+    const lines = [
+        { quantity: 1, unitPrice: 999, taxRateType: 'standard' },
+        { quantity: 1, unitPrice: 999, taxRateType: 'standard' }
+    ];
+
+    test('UT-RND-001: 既定（calcMethod 未設定）は税率ごとに合計して1回だけ丸める', () => {
+        const r = calculateTaxSummary(lines, { standardRate: 0.1, reducedRate: 0.08, roundingMethod: 'floor' });
+        expect(r.totalTax).toBe(199);
+    });
+
+    test('UT-RND-002: 登録番号がある（適格請求書）なら per_line を設定していても税率ごとに1回', () => {
+        const ts = resolveTaxSettings({ standardRate: 0.1, reducedRate: 0.08, roundingMethod: 'floor', calcMethod: 'per_line' }, 'T1234567890123');
+        expect(ts.calcMethod).toBe('per_total');
+        expect(calculateTaxSummary(lines, ts).totalTax).toBe(199);
+    });
+
+    test('UT-RND-003: 登録番号が無ければ設定どおり（per_line は行ごと）', () => {
+        const ts = resolveTaxSettings({ standardRate: 0.1, reducedRate: 0.08, roundingMethod: 'floor', calcMethod: 'per_line' }, '');
+        expect(ts.calcMethod).toBe('per_line');
+        expect(calculateTaxSummary(lines, ts).totalTax).toBe(198);
+    });
+
+    test('UT-RND-004: 切り上げ・四捨五入で浮動小数の誤差を拾わない', () => {
+        const one = (amount, method, rateType = 'standard') => calculateTaxSummary(
+            [{ quantity: 1, unitPrice: amount, taxRateType: rateType }],
+            { standardRate: 0.1, reducedRate: 0.08, roundingMethod: method, calcMethod: 'per_total' }).totalTax;
+        expect(one(1100, 'ceil')).toBe(110);
+        expect(one(3300, 'ceil')).toBe(330);
+        expect(one(1500, 'ceil', 'reduced')).toBe(120);
+        expect(one(105, 'round')).toBe(11);
+        expect(one(1005, 'round', 'reduced')).toBe(80);
+    });
+
+    test('UT-RND-005: 税率0%は0%として計算する（10%にしない）', () => {
+        const r = calculateTaxSummary([{ quantity: 1, unitPrice: 1000, taxRateType: 'standard' }],
+            { standardRate: 0, reducedRate: 0, roundingMethod: 'floor', calcMethod: 'per_total' });
+        expect(r.totalTax).toBe(0);
+        expect(r.total).toBe(1000);
+    });
+
+    test('UT-RND-006: 税率ごとに区分して、それぞれ1回丸める（10%と8%の混在）', () => {
+        const r = calculateTaxSummary([
+            { quantity: 1, unitPrice: 999, taxRateType: 'standard' },
+            { quantity: 1, unitPrice: 999, taxRateType: 'standard' },
+            { quantity: 1, unitPrice: 999, taxRateType: 'reduced' },
+            { quantity: 1, unitPrice: 999, taxRateType: 'reduced' }
+        ], { standardRate: 0.1, reducedRate: 0.08, roundingMethod: 'floor' });
+        expect(r.taxDetails.find(d => d.rateType === 'standard').taxAmount).toBe(199);
+        expect(r.taxDetails.find(d => d.rateType === 'reduced').taxAmount).toBe(159);
+    });
+});
+
+describe('ステータス (UT-STS)', () => {
+    test('UT-STS-001: 画面の選択肢（受領済・無効を含む）はすべて保存できる', () => {
+        expect(SELECTABLE_DOC_STATUSES).toEqual(['draft', 'issued', 'sent', 'accepted', 'void']);
+        const doc = { docType: 'invoice', lineItems: [{ quantity: 1, unitPrice: 100, taxRateType: 'standard' }] };
+        for (const status of SELECTABLE_DOC_STATUSES) {
+            expect(validateDocument({ ...doc, status }).valid).toBe(true);
+            expect(DOC_STATUS_LABELS[status]).toBeTruthy();
+        }
+    });
+
+    test('UT-STS-002: 既存データの paid / cancelled も引き続き通り、表示名がある', () => {
+        const doc = { docType: 'invoice', lineItems: [{ quantity: 1, unitPrice: 100, taxRateType: 'standard' }] };
+        expect(validateDocument({ ...doc, status: 'paid' }).valid).toBe(true);
+        expect(validateDocument({ ...doc, status: 'cancelled' }).valid).toBe(true);
+        expect(DOC_STATUS_LABELS.paid).toBeTruthy();
+        expect(DOC_STATUS_LABELS.cancelled).toBeTruthy();
+    });
+});
+
+describe('帳票バリデーションの数値 (UT-VDN)', () => {
+    const doc = (line) => ({ docType: 'invoice', lineItems: [{ quantity: 1, unitPrice: 100, taxRateType: 'standard', ...line }] });
+    test('UT-VDN-001: 単価は整数', () => {
+        expect(validateDocument(doc({ unitPrice: 100.5 })).valid).toBe(false);
+    });
+    test('UT-VDN-002: 数量・単価は有限の数', () => {
+        expect(validateDocument(doc({ quantity: Infinity })).valid).toBe(false);
+        expect(validateDocument(doc({ unitPrice: NaN })).valid).toBe(false);
+        expect(validateDocument(doc({ quantity: '1' })).valid).toBe(false);
+    });
+});
+
+describe('品目バリデーションの単価 (UT-VIN)', () => {
+    test('UT-VIN-001: 単価は有限の数', () => {
+        expect(validateItem({ name: 'a', taxRateType: 'standard', defaultUnitPrice: NaN }).valid).toBe(false);
+        expect(validateItem({ name: 'a', taxRateType: 'standard', defaultUnitPrice: 0 }).valid).toBe(true);
+    });
+});
+
+describe('採番 (UT-DNX)', () => {
+    test('UT-DNX-001: 区切り文字「なし」は空文字で番号に反映する', () => {
+        const r = generateDocNumber('invoice', 0, { prefix: 'INV', separator: '', includeYear: true, digits: 4 }, 2026);
+        expect(r.docNumber).toBe('INV20260001');
+    });
+    test('UT-DNX-002: 桁数が巨大・不正でも例外にせず 1〜8 桁に収める', () => {
+        expect(() => generateDocNumber('invoice', 0, { digits: 1e9 }, 2026)).not.toThrow();
+        expect(generateDocNumber('invoice', 0, { digits: 1e9 }, 2026).docNumber).toBe('INV-2026-00000001');
+        expect(generateDocNumber('invoice', 0, { digits: 'x' }, 2026).docNumber).toBe('INV-2026-0001');
+    });
+    test('UT-DNX-003: 取引先・品目コードが文字列でない既存データがあっても採番できる', () => {
+        expect(generatePartnerCode(['P0001', undefined, null, 5])).toBe('P0002');
+        expect(generateItemCode([undefined, 'I0003'])).toBe('I0004');
+    });
+    test('UT-DNX-004: 帳票番号から連番を作り直す（既存の連番より小さくしない）', () => {
+        const docs = [
+            { docType: 'invoice', docNumber: 'INV-2026-0003', issueDate: '2026-05-01' },
+            { docType: 'invoice', docNumber: 'INV-2026-0001', issueDate: '2026-04-02' },
+            { docType: 'invoice', docNumber: 'INV-2025-0009', issueDate: '2026-03-31' },
+            { docType: 'estimate', docNumber: 'QT20260012', issueDate: '2026-06-01' },
+            { docType: 'receipt', docNumber: '(未採番)', issueDate: '2026-06-01' }
+        ];
+        const seqs = rebuildDocSequences(docs, [{ id: 'invoice_2026', lastNumber: 2 }, { id: 'estimate_2026', lastNumber: 20 }], 4);
+        const byId = Object.fromEntries(seqs.map(s => [s.id, s.lastNumber]));
+        expect(byId).toEqual({ invoice_2026: 3, invoice_2025: 9, estimate_2026: 20 });
+    });
+});
+
+describe('HTMLエスケープの0 (UT-ESCX)', () => {
+    test('UT-ESCX-001: 0 と false は文字にする', () => {
+        expect(escapeHtml(0)).toBe('0');
+        expect(escapeHtml(false)).toBe('false');
+    });
+});
+
+describe('表示設定の正規化 (UT-DS)', () => {
+    test('UT-DS-001: 壊れた表示設定は既定値に戻す（起動不能にしない）', () => {
+        const ds = normalizeDisplaySettings({ defaultDocType: '"]x', hiddenDocTypes: 'estimate', estimateValidDays: 'x', dateFormat: 1 });
+        expect(ds).toEqual({ defaultDocType: 'estimate', dateFormat: 'japanese', showSeal: true, showBank: true, estimateValidDays: 30, hiddenDocTypes: [] });
+    });
+    test('UT-DS-002: 正しい値はそのまま（未知の帳票種別は落とす）', () => {
+        const ds = normalizeDisplaySettings({ defaultDocType: 'invoice', dateFormat: 'western', showSeal: false, showBank: false, estimateValidDays: 14, hiddenDocTypes: ['purchase_slip', 'x'] });
+        expect(ds).toEqual({ defaultDocType: 'invoice', dateFormat: 'western', showSeal: false, showBank: false, estimateValidDays: 14, hiddenDocTypes: ['purchase_slip'] });
+    });
+});
+
+describe('日付だけの文字列はローカル日付として読む (UT-DATE)', () => {
+    test('UT-DATE-001: parseDateOnly・isValidDateString', () => {
+        expect(isValidDateString('2024-02-29')).toBe(true);
+        expect(isValidDateString('2025-02-29')).toBe(false);
+        expect(isValidDateString('2026-1-1')).toBe(false);
+        expect(parseDateOnly('abc')).toBeNull();
+        const d = parseDateOnly('2026-04-01');
+        expect([d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()]).toEqual([2026, 3, 1, 0]);
+    });
+    test('UT-DATE-002: formatLocalDate はローカルの年月日', () => {
+        expect(formatLocalDate(new Date(2026, 0, 5, 0, 30))).toBe('2026-01-05');
+    });
+    test('UT-DATE-003: 発行日が空・不正なら年度は NaN にせず null', () => {
+        expect(getFiscalYear('', 4)).toBeNull();
+        expect(getFiscalYear('x', 4)).toBeNull();
+    });
+});
+
+describe('タイムゾーンをずらしても日付が正しい (UT-TZ)', () => {
+    const runInTZ = (tz, body) => {
+        const { spawnSync } = require('child_process');
+        const script = `const c = require(${JSON.stringify(require.resolve('./pado.calc'))});\n` +
+            `const out = (() => { ${body} })();\nprocess.stdout.write(JSON.stringify(out));`;
+        const r = spawnSync(process.execPath, ['-e', script], {
+            env: { ...process.env, TZ: tz }, encoding: 'utf-8', timeout: 20000
+        });
+        if (r.status !== 0) throw new Error(r.stderr || 'child failed');
+        return JSON.parse(r.stdout);
+    };
+
+    test('UT-TZ-001: TZ=America/Los_Angeles でも年度・和暦・日付書式・月末・日数加算が前日にならない', () => {
+        const out = runInTZ('America/Los_Angeles', `return {
+            offset: new Date(2026, 0, 1).getTimezoneOffset(),
+            fy: c.getFiscalYear('2026-04-01', 4), fy2: c.getFiscalYear('2026-01-01', 1),
+            era: c.formatDateJapanese('2019-05-01'), era2: c.formatDateJapanese('2026-01-01'),
+            fmt: c.formatDate('2026-01-01'), eom: c.endOfMonth('2026-03-01'), add: c.addDays('2026-01-31', 1) };`);
+        expect(out.offset).toBeGreaterThan(0);
+        expect(out).toEqual({ offset: out.offset, fy: 2026, fy2: 2026, era: '令和元年5月1日', era2: '令和8年1月1日',
+            fmt: '2026/01/01', eom: '2026-03-31', add: '2026-02-01' });
+    });
+
+    test('UT-TZ-002: TZ=Asia/Tokyo の 0時台でも、変換した帳票の発行日・有効期限は当日基準', () => {
+        const out = runInTZ('Asia/Tokyo', `
+            const RealDate = Date;
+            const fixed = new RealDate('2026-03-31T15:30:00Z').getTime(); // JST 2026-04-01 00:30
+            global.Date = class extends RealDate { constructor(...a) { if (a.length === 0) super(fixed); else super(...a); } };
+            global.Date.now = () => fixed;
+            const ts = { standardRate: 0.1, reducedRate: 0.08, roundingMethod: 'floor', calcMethod: 'per_total' };
+            const src = { id: 's', docType: 'invoice', docNumber: 'INV-1', lineItems: [] };
+            const toDn = c.buildConvertedDocument(src, 'delivery_note', {}, ts);
+            const toQt = c.buildConvertedDocument(src, 'estimate', {}, ts);
+            return { today: c.formatLocalDate(), issue: toDn.issueDate, delivery: toDn.deliveryDate, valid: toQt.validUntil };`);
+        expect(out).toEqual({ today: '2026-04-01', issue: '2026-04-01', delivery: '2026-04-01', valid: '2026-05-01' });
+    });
+});
+
+describe('サンプルデータの検証 (UT-SMP)', () => {
+    const sampleData = require('./sample_data.json');
+    test('UT-SMP-001: 取引先は画面の検証（ふりがなはひらがな等）に通る', () => {
+        for (const p of sampleData.partners) {
+            const v = validatePartner(p);
+            expect({ id: p.id, errors: v.errors }).toEqual({ id: p.id, errors: [] });
+        }
+    });
+    test('UT-SMP-002: 品目・帳票も画面の検証に通る', () => {
+        for (const i of sampleData.items) expect(validateItem(i).errors).toEqual([]);
+        for (const d of sampleData.documents) expect(validateDocument(d).errors).toEqual([]);
+    });
+    test('UT-SMP-003: サンプルはインポートの検証に通る', () => {
+        const r = validateImportData(sampleData);
+        expect(r.errors).toEqual([]);
+        expect(r.valid).toBe(true);
     });
 });

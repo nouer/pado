@@ -46,7 +46,7 @@ function generateSampleData() {
     const partners = [
         {
             id: 'partner-001', partnerCode: 'P0001',
-            name: '株式会社山田製作所', nameKana: 'カブシキガイシャヤマダセイサクジョ',
+            name: '株式会社山田製作所', nameKana: 'かぶしきがいしゃやまだせいさくじょ',
             partnerType: 'customer', honorific: '御中',
             zipCode: '150-0001', address1: '東京都渋谷区神宮前1-2-3', address2: 'テックビル5F',
             phone: '03-1234-5678', fax: '03-1234-5679',
@@ -56,7 +56,7 @@ function generateSampleData() {
         },
         {
             id: 'partner-002', partnerCode: 'P0002',
-            name: '鈴木商事株式会社', nameKana: 'スズキショウジカブシキガイシャ',
+            name: '鈴木商事株式会社', nameKana: 'すずきしょうじかぶしきがいしゃ',
             partnerType: 'supplier', honorific: '御中',
             zipCode: '530-0001', address1: '大阪府大阪市北区梅田2-3-4', address2: '',
             phone: '06-9876-5432', fax: '',
@@ -66,7 +66,7 @@ function generateSampleData() {
         },
         {
             id: 'partner-003', partnerCode: 'P0003',
-            name: '佐藤デザイン事務所', nameKana: 'サトウデザインジムショ',
+            name: '佐藤デザイン事務所', nameKana: 'さとうでざいんじむしょ',
             partnerType: 'both', honorific: '御中',
             zipCode: '460-0003', address1: '愛知県名古屋市中区栄3-4-5', address2: 'クリエイティブセンター201',
             phone: '052-111-2222', fax: '',
@@ -76,7 +76,7 @@ function generateSampleData() {
         },
         {
             id: 'partner-004', partnerCode: 'P0004',
-            name: '有限会社田中建設', nameKana: 'ユウゲンガイシャタナカケンセツ',
+            name: '有限会社田中建設', nameKana: 'ゆうげんがいしゃたなかけんせつ',
             partnerType: 'customer', honorific: '御中',
             zipCode: '330-0063', address1: '埼玉県さいたま市浦和区高砂3-1-4', address2: '',
             phone: '048-222-3333', fax: '048-222-3334',
@@ -86,7 +86,7 @@ function generateSampleData() {
         },
         {
             id: 'partner-005', partnerCode: 'P0005',
-            name: '株式会社高橋食品', nameKana: 'カブシキガイシャタカハシショクヒン',
+            name: '株式会社高橋食品', nameKana: 'かぶしきがいしゃたかはししょくひん',
             partnerType: 'supplier', honorific: '御中',
             zipCode: '812-0011', address1: '福岡県福岡市博多区博多駅前2-5-10', address2: '博多フードビル3F',
             phone: '092-444-5555', fax: '092-444-5556',
@@ -96,7 +96,7 @@ function generateSampleData() {
         },
         {
             id: 'partner-006', partnerCode: 'P0006',
-            name: '合同会社中村テクノロジー', nameKana: 'ゴウドウガイシャナカムラテクノロジー',
+            name: '合同会社中村テクノロジー', nameKana: 'ごうどうがいしゃなかむらてくのろじー',
             partnerType: 'customer', honorific: '御中',
             zipCode: '220-0012', address1: '神奈川県横浜市西区みなとみらい2-3-1', address2: 'ITタワー12F',
             phone: '045-666-7777', fax: '',
@@ -106,7 +106,7 @@ function generateSampleData() {
         },
         {
             id: 'partner-007', partnerCode: 'P0007',
-            name: '株式会社渡辺物流', nameKana: 'カブシキガイシャワタナベブツリュウ',
+            name: '株式会社渡辺物流', nameKana: 'かぶしきがいしゃわたなべぶつりゅう',
             partnerType: 'both', honorific: '御中',
             zipCode: '455-0032', address1: '愛知県名古屋市港区入船1-7-2', address2: '',
             phone: '052-888-9999', fax: '052-888-9990',
@@ -116,7 +116,7 @@ function generateSampleData() {
         },
         {
             id: 'partner-008', partnerCode: 'P0008',
-            name: '小林工房', nameKana: 'コバヤシコウボウ',
+            name: '小林工房', nameKana: 'こばやしこうぼう',
             partnerType: 'customer', honorific: '様',
             zipCode: '600-8216', address1: '京都府京都市下京区東塩小路町680', address2: '',
             phone: '075-333-4444', fax: '',
@@ -599,6 +599,7 @@ function generateSampleData() {
     };
 
     return {
+        appName: 'pado',
         exportedAt: now,
         version: '1.0.0',
         partners,
