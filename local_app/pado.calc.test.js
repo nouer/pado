@@ -44,6 +44,7 @@ const {
     DOC_STATUS_LABELS,
     SELECTABLE_DOC_STATUSES,
     MAX_DOC_SEQUENCE,
+    nextDocSequenceNumber,
 } = require('./pado.calc.js');
 
 // ============================================================
@@ -1427,6 +1428,27 @@ describe('採番 (UT-DNX)', () => {
         expect(generateDocNumber('invoice', MAX_DOC_SEQUENCE - 1, { digits: 4 }, 2026).nextNumber).toBe(MAX_DOC_SEQUENCE);
         expect(() => generateDocNumber('invoice', MAX_DOC_SEQUENCE, { digits: 4 }, 2026)).toThrow(/上限/);
         expect(() => generateDocNumber('invoice', 9007199254740991, {}, 2026)).toThrow(/上限/);
+    });
+    test('UT-DNX-007: 年度を含めない形式では、既存の番号の最大値の次を1回で返す（件数に依らない）', () => {
+        const fmt = { prefix: 'INV', separator: '-', includeYear: false, digits: 4 };
+        const existing = Array.from({ length: 1500 }, (_, i) => `INV-${String(i + 1).padStart(4, '0')}`);
+        // 新しい年度は連番 0 から始まるが、前の年度の番号と重ならないよう 1500 の次にする
+        expect(nextDocSequenceNumber(0, existing, 'invoice', fmt, 2027)).toBe(1500);
+        expect(generateDocNumber('invoice', 1500, fmt, 2027).docNumber).toBe('INV-1501');
+        // 記録された連番のほうが大きければ、そちらを使う
+        expect(nextDocSequenceNumber(2000, existing, 'invoice', fmt, 2027)).toBe(2000);
+    });
+    test('UT-DNX-008: 今の形式と同じ形の番号だけを数える（年度つき・別の接頭辞・数字以外・上限超えは数えない）', () => {
+        const noYear = { prefix: 'INV', separator: '-', includeYear: false, digits: 4 };
+        const others = ['INV-2026-0900', 'QT-0800', 'INV-12a', 'INV-', 'INV-999999999', null, 5, 'XINV-0700'];
+        expect(nextDocSequenceNumber(3, others, 'invoice', noYear, 2026)).toBe(3);
+        expect(nextDocSequenceNumber(3, [...others, 'INV-0042'], 'invoice', noYear, 2026)).toBe(42);
+        const withYear = { prefix: 'INV', separator: '-', includeYear: true, digits: 4 };
+        expect(nextDocSequenceNumber(0, ['INV-2026-0007', 'INV-2025-0099', 'INV-0050'], 'invoice', withYear, 2026)).toBe(7);
+    });
+    test('UT-DNX-009: 区切りなし・既定の接頭辞でも同じ形を見分ける', () => {
+        expect(nextDocSequenceNumber(0, ['INV0012', 'INV2026-0001'], 'invoice', { separator: '', includeYear: false }, 2026)).toBe(12);
+        expect(nextDocSequenceNumber(0, ['QT-2026-0005'], 'estimate', {}, 2026)).toBe(5);
     });
 });
 

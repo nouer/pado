@@ -866,6 +866,27 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect((await dbAll('documents')).length).toBe(before);
     });
 
+    test('BUG-025: 年度を含めない帳票番号が1000件を超えていても、翌年度の新規保存が終わり番号は重ならない', async () => {
+        await openFreshPage();
+        await dbPut('app_settings', [{ id: 'number_format', value: { invoice: { prefix: 'INV', separator: '-', includeYear: false, digits: 4 } } }]);
+        await dbPut('partners', [validPartner()]);
+        // 前の年度（2025年度）に、年度なしの番号を1001件
+        const olds = Array.from({ length: 1001 }, (_, i) => validDoc({
+            id: `d-old-${i + 1}`, docType: 'invoice', docNumber: `INV-${String(i + 1).padStart(4, '0')}`, issueDate: '2025-06-01'
+        }));
+        await dbPut('documents', olds);
+        await dbPut('doc_sequences', [{ id: 'invoice_2025', lastNumber: 1001 }]);
+        await reload();
+
+        await openNewDoc('invoice', { name: '翌年度の最初' });
+        await page.evaluate(() => { document.getElementById('doc-issue-date').value = '2026-05-01'; });
+        expect(await saveDoc()).toBe('保存しました');
+        const created = (await docsOf('invoice')).find(d => (d.lineItems || [])[0]?.name === '翌年度の最初');
+        expect(created.docNumber).toBe('INV-1002');
+        const numbers = (await dbAll('documents')).map(d => d.docNumber);
+        expect(new Set(numbers).size).toBe(numbers.length);
+    });
+
     test('BUG-020: インポートは同じ id の既存データを上書きしない（要件どおりスキップ）', async () => {
         await openFreshPage();
         const original = (await dbAll('partners')).find(p => p.id === 'partner-001');

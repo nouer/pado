@@ -1677,23 +1677,23 @@ async function insertDocumentWithNumber(doc, companyInfo) {
             checkPartnerInTx(tx, doc.partnerId, guard(() => {
                 const seqReq = seqStore.get(seqKey);
                 seqReq.onsuccess = guard(() => {
-                    let last = (seqReq.result && seqReq.result.lastNumber) || 0;
-                    let attempts = 0;
-                    // 取り込んだ帳票などと番号が重なるときは、空いている番号まで進める（上限と回数で必ず止める）
-                    const tryNext = () => {
-                        if (++attempts > MAX_NUMBER_ATTEMPTS) throw new Error('空いている帳票番号が見つかりません');
-                        const r = generateDocNumber(doc.docType, last, fmt, fiscalYear);
-                        const countReq = docStore.index('docNumber').count(r.docNumber);
-                        countReq.onsuccess = guard(() => {
-                            last = r.nextNumber;
-                            if (countReq.result > 0) { tryNext(); return; }
-                            doc.docNumber = r.docNumber;
-                            seqStore.put({ id: seqKey, lastNumber: last });
-                            docStore.add(doc);
-                            if (parentId) addChildToParent(docStore, parentId, doc.id);
-                        });
-                    };
-                    tryNext();
+                    const last = (seqReq.result && seqReq.result.lastNumber) || 0;
+                    // 取り込んだ帳票や前の年度の番号（年度を含めない形式では同じ形になる）と重ならないよう、
+                    // 今の形式と同じ形の既存番号だけを docNumber の索引の範囲で読み、その最大値の次を1回で決める。
+                    // 件数に依らず決まり、試し直しは無い
+                    const base = docNumberBase(doc.docType, fmt, fiscalYear);
+                    const numbers = [];
+                    const curReq = docStore.index('docNumber').openKeyCursor(IDBKeyRange.bound(base, base + '￿'));
+                    curReq.onsuccess = guard(() => {
+                        const cursor = curReq.result;
+                        if (cursor) { numbers.push(cursor.key); cursor.continue(); return; }
+                        const seq = nextDocSequenceNumber(last, numbers, doc.docType, fmt, fiscalYear);
+                        const r = generateDocNumber(doc.docType, seq, fmt, fiscalYear);
+                        doc.docNumber = r.docNumber;
+                        seqStore.put({ id: seqKey, lastNumber: r.nextNumber });
+                        docStore.add(doc);
+                        if (parentId) addChildToParent(docStore, parentId, doc.id);
+                    });
                 });
             }), fail);
         });
@@ -1701,9 +1701,6 @@ async function insertDocumentWithNumber(doc, companyInfo) {
         throw failure || e;
     }
 }
-
-/** 番号の重なりを避けて進める回数の上限 */
-const MAX_NUMBER_ATTEMPTS = 1000;
 
 /** 変換元の childDocIds に変換先を加える（変換元が消えていても、変換先の変換元の情報は残して保存する） */
 function addChildToParent(docStore, parentId, childId) {

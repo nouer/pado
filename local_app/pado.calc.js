@@ -184,6 +184,24 @@ function getFiscalYear(dateStr, startMonth) {
     return month >= startMonth ? year : year - 1;
 }
 
+/** 帳票番号の連番の上限（桁数の上限 8 桁に合わせる。これを超える番号は作らず、連番の作り直しにも使わない） */
+const MAX_DOC_SEQUENCE = 99999999;
+
+/**
+ * 帳票番号のうち連番より前の部分（接頭辞・区切り・年度）を返す
+ * @param {string} docType - 帳票種別
+ * @param {Object} format - {prefix, separator, includeYear}
+ * @param {number} fiscalYear - 年度
+ * @returns {string}
+ */
+function docNumberBase(docType, format, fiscalYear) {
+    const prefix = (format && format.prefix) || DEFAULT_DOC_PREFIXES[docType] || 'DOC';
+    // 区切り文字「なし」は空文字。|| だと '-' に戻ってしまう
+    const sep = (format && typeof format.separator === 'string') ? format.separator : '-';
+    const includeYear = format ? format.includeYear !== false : true;
+    return includeYear ? `${prefix}${sep}${fiscalYear}${sep}` : `${prefix}${sep}`;
+}
+
 /**
  * 帳票番号を生成する
  * @param {string} docType - 帳票種別
@@ -192,30 +210,40 @@ function getFiscalYear(dateStr, startMonth) {
  * @param {number} fiscalYear - 年度
  * @returns {Object} {docNumber, nextNumber}
  */
-/** 帳票番号の連番の上限（桁数の上限 8 桁に合わせる。これを超える番号は作らず、連番の作り直しにも使わない） */
-const MAX_DOC_SEQUENCE = 99999999;
-
 function generateDocNumber(docType, lastNumber, format, fiscalYear) {
-    const prefix = (format && format.prefix) || DEFAULT_DOC_PREFIXES[docType] || 'DOC';
-    // 区切り文字「なし」は空文字。|| だと '-' に戻ってしまう
-    const sep = (format && typeof format.separator === 'string') ? format.separator : '-';
-    const includeYear = format ? format.includeYear !== false : true;
     const digits = normalizeDigits(format && format.digits);
-
     const nextNumber = (lastNumber || 0) + 1;
     if (!Number.isSafeInteger(nextNumber) || nextNumber > MAX_DOC_SEQUENCE) {
         throw new Error('帳票番号の連番が上限に達しました');
     }
     const numPart = String(nextNumber).padStart(digits, '0');
+    return { docNumber: docNumberBase(docType, format, fiscalYear) + numPart, nextNumber };
+}
 
-    let docNumber;
-    if (includeYear) {
-        docNumber = `${prefix}${sep}${fiscalYear}${sep}${numPart}`;
-    } else {
-        docNumber = `${prefix}${sep}${numPart}`;
-    }
-
-    return { docNumber, nextNumber };
+/**
+ * 次に作る番号の元になる連番（この値の次が新しい番号）を、既存の番号を1回なめて求める。
+ * 今の形式と同じ形（連番より前の部分が一致し、残りが数字だけ）の番号の最大値と、記録された
+ * 連番の大きいほうを返す。年度を含めない形式では年度が替わっても番号の形が同じなので、
+ * 前の年度の番号と重ならないよう、その最大値の次から振る。件数に依らず1回で決まる
+ * @param {number} lastNumber - doc_sequences に記録された連番
+ * @param {Array<string>} existingDocNumbers - 既存の帳票番号
+ * @param {string} docType - 帳票種別
+ * @param {Object} format - {prefix, separator, includeYear}
+ * @param {number} fiscalYear - 年度
+ * @returns {number}
+ */
+function nextDocSequenceNumber(lastNumber, existingDocNumbers, docType, format, fiscalYear) {
+    const base = docNumberBase(docType, format, fiscalYear);
+    let max = Number.isSafeInteger(lastNumber) && lastNumber > 0 ? lastNumber : 0;
+    (existingDocNumbers || []).forEach(num => {
+        if (typeof num !== 'string' || !num.startsWith(base)) return;
+        const rest = num.slice(base.length);
+        if (!/^\d+$/.test(rest)) return;
+        const n = parseInt(rest, 10);
+        // 上限を超える番号は作らないので重ならない。数えると以後の保存がすべて上限で止まる
+        if (n <= MAX_DOC_SEQUENCE && n > max) max = n;
+    });
+    return max;
 }
 
 /**
@@ -1236,6 +1264,7 @@ if (typeof module !== 'undefined' && module.exports) {
         generateDocNumber,
         generatePartnerCode,
         MAX_DOC_SEQUENCE,
+        nextDocSequenceNumber,
         generateItemCode,
         REVENUE_STAMP_TABLE,
         isRevenueStampRequired,
