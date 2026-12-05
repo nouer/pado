@@ -164,6 +164,17 @@ img {
     margin: 0.5em auto;
 }
 
+/* 1つの段落に画像を2枚以上並べたとき（スマホの画面写真など）は横に並べる。狭い画面では折り返す */
+p:has(> img + img) {
+    text-align: center;
+}
+
+p:has(> img + img) > img {
+    display: inline-block;
+    margin: 0.5em 6px;
+    vertical-align: top;
+}
+
 a {
     color: #2563eb;
     text-decoration: none;
@@ -326,6 +337,7 @@ sub {
 <h3 id="共通ui要素">共通UI要素</h3>
 <ul>
 <li><strong>左上のボタン（↑）</strong>: ページの一番上にスクロールします</li>
+<li><strong>右上の「使い方」</strong>: このユーザーマニュアルを別のタブで開きます。どのタブからでも開けます</li>
 <li><strong>タブバー</strong>: メインの4タブを切り替えます</li>
 <li><strong>サブタブバー</strong>（帳票タブのみ）: 帳票の種類を切り替えます</li>
 </ul>
@@ -894,6 +906,7 @@ sub {
 <ul>
 <li>アプリのバージョンとビルド日時が表示されます</li>
 <li>「更新を確認」ボタンで、新しいバージョンが利用可能か確認できます</li>
+<li>「ユーザーマニュアル」ボタンで、このマニュアルを別のタブで開けます</li>
 </ul>
 <hr />
 <h2 id="7-印刷">7. 印刷</h2>

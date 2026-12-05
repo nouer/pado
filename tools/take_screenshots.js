@@ -2,17 +2,27 @@
 /**
  * take_screenshots.js — Pado アプリのスクリーンショット自動撮影
  *
- * 使い方:
+ * 使い方（手元の Chrome で撮る。日本語フォントが入った環境で動かすこと）:
+ *   PADO_PORT=8087 docker compose up -d pado-app-public   # アプリを起動
+ *   PUPPETEER_SKIP_DOWNLOAD=1 npm ci                       # 初回のみ（ブラウザは手元のものを使う）
+ *   PADO_URL=http://localhost:8087 node tools/take_screenshots.js
+ *   bash scripts/build-docs.sh                             # local_app/docs-images と manual.html に反映
+ *
+ * Docker 内で撮る場合:
  *   docker compose run --rm pado-test node tools/take_screenshots.js
  *
+ * 環境変数:
+ *   PADO_URL      撮影対象の URL（既定は http://${E2E_APP_HOST:-pado-app}:80）
+ *   CHROME_BIN    ブラウザ（既定は chromium-browser / chromium / google-chrome / google-chrome-stable を順に探す）
+ *
  * 前提:
- *   - Docker内で実行（pado-app が http://pado-app:80 で起動済み）
- *   - Chromium がインストール済み（Dockerfile.test）
  *   - sample_data.json が local_app/ に存在
+ *   - 確認ダイアログなどの重なった画面が開いたまま撮ろうとしたら止める（写真に写り込ませない）
  */
 const puppeteer = require('puppeteer');
 const path = require('path');
 const fs = require('fs');
+const { execFileSync } = require('child_process');
 
 const OUTPUT_DIR = path.join(__dirname, '..', 'docs', 'images');
 const SAMPLE_DATA_PATH = path.join(__dirname, '..', 'local_app', 'sample_data.json');
@@ -20,25 +30,63 @@ const SAMPLE_DATA_PATH = path.join(__dirname, '..', 'local_app', 'sample_data.js
 // --- ヘルパー ---
 
 function resolveBaseUrl() {
+    const explicit = (process.env.PADO_URL || '').trim();
+    if (explicit) return explicit.replace(/\/+$/, '');
     const host = process.env.E2E_APP_HOST || 'pado-app';
     return `http://${host}:80`;
+}
+
+function findBrowser() {
+    const explicit = (process.env.CHROME_BIN || '').trim();
+    const candidates = explicit
+        ? [explicit]
+        : ['chromium-browser', 'chromium', 'google-chrome', 'google-chrome-stable'];
+    for (const name of candidates) {
+        try {
+            return execFileSync('which', [name], { encoding: 'utf-8' }).trim();
+        } catch (e) { /* 次の候補へ */ }
+    }
+    throw new Error(`ブラウザが見つかりません（${candidates.join(' / ')}）。CHROME_BIN で指定してください`);
 }
 
 async function wait(ms) {
     return new Promise(r => setTimeout(r, ms));
 }
 
+/** 写真に重なる画面（確認・編集・詳細など）が、許したもの以外に開いていないか確かめる */
+async function assertNoOverlay(page, allow = []) {
+    const open = await page.evaluate(() => [...document.querySelectorAll('.overlay')]
+        .filter(o => o.style.display !== 'none' && getComputedStyle(o).display !== 'none')
+        .map(o => o.id));
+    const unexpected = open.filter(id => !allow.includes(id));
+    if (unexpected.length > 0) throw new Error('重なった画面が開いたまま: ' + unexpected.join(', '));
+}
+
 async function screenshot(page, name, opts = {}) {
+    const { overlay, ...shotOpts } = opts;
+    await assertNoOverlay(page, overlay ? [overlay] : []);
+    // 一時表示（トースト・更新バナー）を写さない。設定は変えずに、撮る直前に隠す
+    await page.evaluate(() => {
+        for (const id of ['toast', 'update-banner']) {
+            const el = document.getElementById(id);
+            if (el) el.style.display = 'none';
+        }
+    });
     const filePath = path.join(OUTPUT_DIR, name);
-    await page.screenshot({ path: filePath, fullPage: false, ...opts });
+    await page.screenshot({ path: filePath, fullPage: false, ...shotOpts });
     console.log(`  ✓ ${name}`);
+}
+
+/** 期待した操作ができなかったら止める（古い写真のまま黙って終わらせない） */
+function must(ok, what) {
+    if (!ok) throw new Error(`撮影の操作ができませんでした: ${what}`);
 }
 
 // --- メイン ---
 
 async function main() {
     const baseUrl = resolveBaseUrl();
-    console.log(`Base URL: ${baseUrl}`);
+    console.log(`Base URL: ${baseUrl} → ${OUTPUT_DIR}`);
 
     // 出力ディレクトリ作成
     fs.mkdirSync(OUTPUT_DIR, { recursive: true });
@@ -48,7 +96,7 @@ async function main() {
 
     const browser = await puppeteer.launch({
         headless: 'new',
-        executablePath: '/usr/bin/chromium-browser',
+        executablePath: findBrowser(),
         timeout: 120000,
         protocolTimeout: 120000,
         args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu', '--disable-dev-shm-usage']
@@ -160,14 +208,13 @@ async function main() {
                 break;
             }
         }
-        if (editClicked) {
-            await page.waitForSelector('#doc-editor-overlay', { visible: true, timeout: 5000 });
-            await wait(500);
-            await screenshot(page, '02_doc_editor.png');
-            // エディタを閉じる
-            await page.click('#btn-cancel-doc');
-            await wait(300);
-        }
+        must(editClicked, '見積書の「編集」ボタン');
+        await page.waitForSelector('#doc-editor-overlay', { visible: true, timeout: 5000 });
+        await wait(500);
+        await screenshot(page, '02_doc_editor.png', { overlay: 'doc-editor-overlay' });
+        // エディタを閉じる
+        await page.click('#btn-cancel-doc');
+        await wait(300);
 
         // 03: 請求書の印刷プレビュー
         await page.click('button[data-doc-type="invoice"]');
@@ -186,6 +233,8 @@ async function main() {
             }
         }
         await wait(500);
+        must(await page.evaluate(() => document.getElementById('print-area').textContent.trim().length > 0),
+            '請求書の「印刷」（印刷領域が空）');
 
         // @media print を有効にしてスクリーンショット
         await page.emulateMediaType('print');
@@ -208,6 +257,8 @@ async function main() {
             }
         }
         await wait(500);
+        must(await page.evaluate(() => document.getElementById('print-area').textContent.trim().length > 0),
+            '領収書の「印刷」（印刷領域が空）');
 
         // @media print を有効にしてスクリーンショット
         await page.emulateMediaType('print');
@@ -235,13 +286,12 @@ async function main() {
                 break;
             }
         }
-        if (partnerEditClicked) {
-            await page.waitForSelector('#partner-form-overlay', { visible: true, timeout: 5000 });
-            await wait(500);
-            await screenshot(page, '06_partner_form.png');
-            await page.click('#btn-cancel-partner');
-            await wait(300);
-        }
+        must(partnerEditClicked, '取引先の「編集」ボタン');
+        await page.waitForSelector('#partner-form-overlay', { visible: true, timeout: 5000 });
+        await wait(500);
+        await screenshot(page, '06_partner_form.png', { overlay: 'partner-form-overlay' });
+        await page.click('#btn-cancel-partner');
+        await wait(300);
 
         // 07: 品目タブ — 一覧
         await page.setViewport({ width: 1280, height: 800 });
@@ -314,10 +364,11 @@ async function main() {
                 break;
             }
         }
-        if (partnerDetailClicked) {
+        must(partnerDetailClicked, '取引先の「詳細」ボタン');
+        {
             await page.waitForSelector('#partner-detail-overlay', { visible: true, timeout: 5000 });
             await wait(500);
-            await screenshot(page, '14_partner_detail.png');
+            await screenshot(page, '14_partner_detail.png', { overlay: 'partner-detail-overlay' });
             // 詳細オーバーレイを閉じる
             await page.click('#btn-close-partner-detail');
             await wait(300);
@@ -336,10 +387,11 @@ async function main() {
                 break;
             }
         }
-        if (itemDetailClicked) {
+        must(itemDetailClicked, '品目の「詳細」ボタン');
+        {
             await page.waitForSelector('#item-detail-overlay', { visible: true, timeout: 5000 });
             await wait(500);
-            await screenshot(page, '15_item_detail.png');
+            await screenshot(page, '15_item_detail.png', { overlay: 'item-detail-overlay' });
             // 詳細オーバーレイを閉じる
             await page.click('#btn-close-item-detail');
             await wait(300);

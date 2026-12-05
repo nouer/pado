@@ -170,6 +170,17 @@ img {
     margin: 0.5em auto;
 }
 
+/* 1つの段落に画像を2枚以上並べたとき（スマホの画面写真など）は横に並べる。狭い画面では折り返す */
+p:has(> img + img) {
+    text-align: center;
+}
+
+p:has(> img + img) > img {
+    display: inline-block;
+    margin: 0.5em 6px;
+    vertical-align: top;
+}
+
 a {
     color: #2563eb;
     text-decoration: none;
