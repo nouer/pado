@@ -240,6 +240,8 @@ E2E の Chrome は `--unsafely-treat-insecure-origin-as-secure=http://pado-app` 
 | UT-IMP-112 | 件数の上限 | 上限を超える配列 | `valid: false` |
 | UT-IMP-113 | ファイルの大きさ | 50MB超 | `checkImportFileSize` がエラー文を返す |
 | UT-IMP-114 | 取引先コードの無い取引先 | `partnerCode` 無し | `valid: true`（取り込み時に採番） |
+| UT-IMP-115 | ファイル内の帳票番号の重複 | 別の id で同じ docNumber | `valid: false`（空の番号どうしは可） |
+| UT-IMP-116 | 連番の上限 | `docSequences` の lastNumber が 99,999,999 超 | `valid: false` |
 
 ### 2.13.1 明細金額 (`calcLineAmount`)
 
@@ -276,6 +278,8 @@ E2E の Chrome は `--unsafely-treat-insecure-origin-as-secure=http://pado-app` 
 | UT-DNX-002 | 巨大・不正な桁数 | 例外にせず1〜8桁に収める |
 | UT-DNX-003 | 文字列でないコード | 取引先・品目コードを採番できる |
 | UT-DNX-004 | 連番の作り直し | 帳票番号から作り、既存の連番より小さくしない |
+| UT-DNX-005 | 桁あふれの帳票番号 | 連番の作り直しに使わない |
+| UT-DNX-006 | 連番の上限 | 次の連番が 99,999,999 を超えるなら例外 |
 | UT-ESCX-001 | `escapeHtml(0)`・`escapeHtml(false)` | `'0'`・`'false'` |
 | UT-DS-001 | 壊れた表示設定 | 既定値に戻す |
 | UT-DS-002 | 正しい表示設定 | そのまま（未知の帳票種別は落とす） |
@@ -521,6 +525,10 @@ E2E の Chrome は `--unsafely-treat-insecure-origin-as-secure=http://pado-app` 
 | BUG-018 | 同じ発行日の帳票 | 帳票番号の新しい順に並ぶ |
 | BUG-019 | 領収書の印紙税 | 税抜1,500万円で4,000円 |
 | BUG-020 | 同じ id のインポート | 既存を上書きしない |
+| BUG-021 | 桁あふれの帳票番号を取り込んだ後の新規保存 | 2回とも保存が終わり、番号が重ならない |
+| BUG-022 | 帳票番号が重なるファイル | ファイルの中の重なり・既存との重なりとも取り込まず、DB は変わらない |
+| BUG-023 | 保存済みの帳票の保存し直し | ステータス・備考だけなら金額は変わらない。単価を変えると計算し直し、トーストに旧→新の合計を出す |
+| BUG-024 | 選んだ取引先が別タブで削除された | 帳票を保存しない |
 
 ---
 
