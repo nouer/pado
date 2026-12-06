@@ -38,12 +38,59 @@ function httpGet(url) {
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+/**
+ * 配信（pado-app）の前に立つテスト用の配信。state.next を 1 以上にすると、sw.js の CACHE_NAME と
+ * version.js の buildTime を「次の版」に書き換えて返す（新しい版を配った状態を作る）。
+ * Service Worker の取得はページの要求ではないので、page.setRequestInterception では差し替えられない。
+ * お知らせ（notify.html）はトーストを奪うので 404 を返す。state.swStatus を入れると sw.js をその状態で返す。
+ * 127.0.0.1 は安全なオリジンなので、Service Worker がそのまま動く。
+ */
+function startSwapServer() {
+    const state = { next: 0, swStatus: 0 };
+    const upstream = new URL(BASE_URL);
+    const server = http.createServer((req, res) => {
+        const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+        if (pathname === '/notify.html') { res.writeHead(404); res.end(); return; }
+        if (pathname === '/sw.js' && state.swStatus) { res.writeHead(state.swStatus); res.end(); return; }
+        const swap = state.next > 0 && (pathname === '/sw.js' || pathname === '/version.js');
+        const headers = { ...req.headers, host: upstream.host };
+        delete headers['accept-encoding'];   // 書き換えるので圧縮させない
+        if (swap) { delete headers['if-none-match']; delete headers['if-modified-since']; }
+        const upReq = http.request({
+            hostname: upstream.hostname, port: upstream.port || 80, path: req.url, method: req.method, headers
+        }, (upRes) => {
+            if (!swap) { res.writeHead(upRes.statusCode, upRes.headers); upRes.pipe(res); return; }
+            let body = '';
+            upRes.setEncoding('utf8');
+            upRes.on('data', (chunk) => { body += chunk; });
+            upRes.on('end', () => {
+                const next = pathname === '/sw.js'
+                    ? body.replace(/const CACHE_NAME = '[^']*'/, `const CACHE_NAME = 'pado-e2e-next-${state.next}'`)
+                    : body.replace(/buildTime: "[^"]*"/, `buildTime: "E2E-NEXT-${state.next}"`);
+                if (next === body) { res.writeHead(500); res.end('差し替える箇所がありません'); return; }
+                const outHeaders = { ...upRes.headers };
+                delete outHeaders['content-length'];
+                delete outHeaders.etag;
+                delete outHeaders['last-modified'];
+                res.writeHead(upRes.statusCode, outHeaders);
+                res.end(next);
+            });
+        });
+        upReq.on('error', (e) => { res.writeHead(502); res.end(e.message); });
+        req.pipe(upReq);
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+        server, state, url: `http://127.0.0.1:${server.address().port}`
+    })));
+}
+
 describe('セキュリティ・不具合修正 E2E', () => {
     let browser;
     let context;
     let page;
     let pageErrors;
     let cspViolations;
+    let swap;
 
     jest.setTimeout(120000);
 
@@ -60,10 +107,15 @@ describe('セキュリティ・不具合修正 E2E', () => {
                 `--unsafely-treat-insecure-origin-as-secure=${BASE_URL}`
             ]
         });
+        swap = await startSwapServer();
     }, 90000);
 
     afterAll(async () => {
         if (browser) await browser.close();
+        if (swap) {
+            swap.server.closeAllConnections();
+            await new Promise(r => swap.server.close(r));
+        }
         try { fs.rmSync(TMP_DIR, { recursive: true, force: true }); } catch (e) { /* 無視 */ }
     });
 
@@ -1253,5 +1305,186 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await click('[data-action="partner-edit"]');
         await waitToast(/操作中にエラーが発生しました: 開けない（テスト）/);
         await page.evaluate(() => { editPartner = window.__origEdit; });
+    });
+
+    // ============================================================
+    // アプリの更新・起動時の DB の失敗・スクロールトップ
+    // ============================================================
+    const bannerShown = (p = page) => p.$eval('#update-banner', el => el.style.display === 'flex');
+    const waitBanner = (p = page) => p.waitForFunction(
+        () => document.getElementById('update-banner').style.display === 'flex', { timeout: 30000, polling: 100 });
+    const waitUpdateStatus = (text) => page.waitForFunction(
+        (t) => document.getElementById('update-check-status').textContent === t, { timeout: 30000, polling: 50 }, text);
+    const waitControlled = (p = page) => p.waitForFunction(
+        () => !!navigator.serviceWorker.controller, { timeout: 30000, polling: 100 });
+    const buildText = (p = page) => p.$eval('#app-info-display', el => el.textContent);
+    const hasWaiting = (p = page) => p.evaluate(async () => !!(await navigator.serviceWorker.getRegistration()).waiting);
+
+    /** テスト用の配信（sw.js を差し替えられる）でアプリを開き、Service Worker の制御下に入るまで待つ */
+    async function openViaSwap() {
+        swap.state.next = 0;
+        swap.state.swStatus = 0;
+        // url が BASE_URL でないので openFreshPage は起動を待たない。ここで待つ
+        await openFreshPage({ url: swap.url, allowNotify: true });
+        await waitReady();
+        await waitControlled();
+    }
+
+    test('UPD-001: 新しい版が無ければ「更新を確認」でバナーを出さず、新しい版を配るとバナーが出て、押すと新しい版に切り替わって再読み込みする', async () => {
+        await openViaSwap();
+        const oldBuild = await buildText();
+        expect(oldBuild).not.toMatch(/E2E-NEXT/);
+        expect(await bannerShown()).toBe(false);
+        await clickTab('settings');
+
+        // 新しい版が無い。表示は少し後に消える（次の確認と重ならないよう、消えるのを待つ）
+        await click('#check-update-btn');
+        await waitUpdateStatus('最新バージョンです');
+        expect(await bannerShown()).toBe(false);
+        await waitUpdateStatus('');
+
+        // sw.js を取れない
+        swap.state.swStatus = 503;
+        await click('#check-update-btn');
+        await waitUpdateStatus('確認に失敗しました');
+        expect(await bannerShown()).toBe(false);
+        swap.state.swStatus = 0;
+
+        // 新しい版を配る。待機するだけで、まだ切り替わらない
+        swap.state.next = 1;
+        await click('#check-update-btn');
+        await waitUpdateStatus('新しいバージョンを検出しました');
+        expect(await bannerShown()).toBe(true);
+        expect(await hasWaiting()).toBe(true);
+        expect(await buildText()).toBe(oldBuild);
+
+        // 別のタブで開くと、待機している版があるので起動時にバナーが出る
+        const page2 = await context.newPage();
+        await coverage.start(page2);
+        page2.setDefaultTimeout(20000);
+        const page2Errors = [];
+        page2.on('pageerror', e => page2Errors.push(e.message));
+        await page2.goto(swap.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await page2.waitForFunction(() => document.body.dataset.appReady === 'true', { timeout: 30000, polling: 100 });
+        await waitBanner(page2);
+        expect(await buildText(page2)).toBe(oldBuild);
+
+        // バナーを押す → SKIP_WAITING → controllerchange → 再読み込み
+        await page.evaluate(() => { window.__beforeUpdate = true; });
+        await Promise.all([
+            page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
+            click('#update-banner-btn')
+        ]);
+        await waitReady();
+        expect(await page.evaluate(() => window.__beforeUpdate)).toBeUndefined();
+        expect(await buildText()).toBe('Build: E2E-NEXT-1');
+        expect(await bannerShown()).toBe(false);
+        expect(await hasWaiting()).toBe(false);
+        // 古い版のキャッシュは消え、新しい版のキャッシュだけが残る
+        await page.waitForFunction(async () => JSON.stringify(await caches.keys()) === '["pado-e2e-next-1"]',
+            { timeout: 20000, polling: 100 });
+
+        // 別のタブは、切り替わった後に押しても再読み込みだけして新しい版になる（待機している版はもう無い）
+        expect(await buildText(page2)).toBe(oldBuild);
+        await Promise.all([
+            page2.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
+            page2.evaluate(() => document.getElementById('update-banner-btn').click())
+        ]);
+        await page2.waitForFunction(() => document.body.dataset.appReady === 'true', { timeout: 30000, polling: 100 });
+        expect(await buildText(page2)).toBe('Build: E2E-NEXT-1');
+        expect(await bannerShown(page2)).toBe(false);
+        await coverage.save(page2, 'security');
+        expect(page2Errors).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('UPD-002: 画面に戻ったときの確認で新しい版を見つけるとバナーが出る。閉じても、押すまでは次に開いたときにまた出る', async () => {
+        await openViaSwap();
+        const oldBuild = await buildText();
+        swap.state.next = 2;
+        // 画面に戻った（visibilitychange）ときの確認。updatefound → installed でバナーを出す
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+        await waitBanner();
+        // 閉じる
+        await click('#update-banner-close');
+        expect(await bannerShown()).toBe(false);
+        // 押していないので待機のまま。開き直すと起動時にまた出て、版は古いまま
+        await reload();
+        await waitBanner();
+        expect(await hasWaiting()).toBe(true);
+        expect(await buildText()).toBe(oldBuild);
+        // 待機している版があるときの「更新を確認」は、取りに行かずにそれを示す
+        await click('#update-banner-close');
+        await clickTab('settings');
+        await click('#check-update-btn');
+        await waitUpdateStatus('新しいバージョンを検出しました');
+        expect(await bannerShown()).toBe(true);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('UPD-003: Service Worker を登録できなかったときは、「更新を確認」で未登録と示し、起動は止まらない', async () => {
+        await openFreshPage({
+            beforeLoad: (p) => p.evaluateOnNewDocument(() => {
+                navigator.serviceWorker.register = () => Promise.reject(new Error('登録の失敗（テスト）'));
+            })
+        });
+        await clickTab('settings');
+        await click('#check-update-btn');
+        await waitUpdateStatus('Service Workerが未登録です');
+        expect(await bannerShown()).toBe(false);
+        expect(pageErrors).toEqual([]);
+    });
+
+    /**
+     * indexedDB.open('PadoDB') を失敗させてアプリを開く。
+     * mode 'event' は要求の error イベントで、'throw' は呼んだ時点の例外で失敗させる
+     */
+    async function openWithBrokenDB(mode) {
+        await openFreshPage({
+            url: `${BASE_URL}/`,
+            beforeLoad: (p) => p.evaluateOnNewDocument((m) => {
+                const original = IDBFactory.prototype.open;
+                IDBFactory.prototype.open = function (name, ...rest) {
+                    if (name !== 'PadoDB') return original.call(this, name, ...rest);
+                    const error = new DOMException('ストレージを使えません（テスト）', 'InvalidStateError');
+                    if (m === 'throw') throw error;
+                    const req = {};
+                    setTimeout(() => { if (req.onerror) req.onerror({ target: { error } }); }, 0);
+                    return req;
+                };
+            }, mode)
+        });
+    }
+
+    for (const [id, mode, label] of [['DB-001', 'event', 'error イベント'], ['DB-002', 'throw', '例外']]) {
+        test(`${id}: 起動時に DB を開けない（${label}）と、閉じられるエラーを示し、ページは落ちない`, async () => {
+            await openWithBrokenDB(mode);
+            await waitToast(/データベースの初期化に失敗しました: ストレージを使えません（テスト）/);
+            expect(await page.$eval('#toast', el => el.classList.contains('error'))).toBe(true);
+            await waitIdle();
+            expect(pageErrors).toEqual([]);
+            expect(await page.evaluate(() => document.body.dataset.appReady)).toBeUndefined();
+            // エラーは自動では消えないので、閉じるボタンで閉じられること
+            await click('#toast-close');
+            await page.waitForFunction(() => document.getElementById('toast').style.display === 'none', { timeout: 5000, polling: 50 });
+        });
+    }
+
+    test('SCR-001: スクロールした後、トップへ戻るボタンで先頭に戻る', async () => {
+        await openFreshPage();
+        await page.setViewport({ width: 1280, height: 400 });
+        await clickSubTab('estimate');
+        await page.waitForFunction(() => document.documentElement.scrollHeight > window.innerHeight + 200, { polling: 100 });
+        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await page.waitForFunction(() => window.scrollY > 0, { polling: 50 });
+        // ボタンはスクロールした後も見えていて、ほかの要素に覆われていない
+        const onTop = await page.evaluate(() => {
+            const b = document.getElementById('scroll-top-btn');
+            const r = b.getBoundingClientRect();
+            return r.width > 0 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b;
+        });
+        expect(onTop).toBe(true);
+        await page.click('#scroll-top-btn');   // 実際のマウスで押す
+        await page.waitForFunction(() => window.scrollY === 0, { timeout: 10000, polling: 50 });
     });
 });
