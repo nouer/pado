@@ -30,6 +30,10 @@
     --radius: 8px;
     --shadow: 0 1px 3px rgba(0,0,0,0.1), 0 1px 2px rgba(0,0,0,0.06);
     --shadow-lg: 0 10px 15px rgba(0,0,0,0.1), 0 4px 6px rgba(0,0,0,0.05);
+    /* 左上のトップへ戻るボタンの位置と大きさ。トーストはこの右に --toast-btn-gap を空けて置く */
+    --scroll-top-inset: 8px;
+    --scroll-top-size: 36px;
+    --toast-btn-gap: 8px;
 }
 
 /* ============================================================
@@ -55,11 +59,11 @@ body {
    ============================================================ */
 .scroll-top-btn {
     position: fixed;
-    top: 8px;
-    left: 8px;
+    top: var(--scroll-top-inset);
+    left: var(--scroll-top-inset);
     z-index: 100;
-    width: 36px;
-    height: 36px;
+    width: var(--scroll-top-size);
+    height: var(--scroll-top-size);
     border: none;
     border-radius: 50%;
     background: var(--primary);
@@ -351,8 +355,11 @@ a.btn { text-decoration: none; }
     left: 50%;
     transform: translateX(-50%);
     z-index: 10000;
-    min-width: 280px;
-    max-width: 90vw;
+    /* 中央寄せのまま、左右ともトップへ戻るボタン（と隙間）のぶんを空ける。狭い画面でボタンに重ならない。
+       % は固定配置の基準（スクロールバーを除いた画面の幅）に対する割合 */
+    --toast-side-clear: calc(var(--scroll-top-inset) + var(--scroll-top-size) + var(--toast-btn-gap));
+    min-width: min(280px, calc(100% - 2 * var(--toast-side-clear)));
+    max-width: min(90%, calc(100% - 2 * var(--toast-side-clear)));
     padding: 12px 40px 12px 16px;
     border-radius: 8px;
     font-size: 0.95em;

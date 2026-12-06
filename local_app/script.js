@@ -2657,19 +2657,41 @@ function throttledUpdateCheck() {
     }
 }
 
-async function checkForUpdate() {
+// 「最新バージョンです」を消すタイマー。別の表示を出すときに止め、後から出した表示を消さない
+let updateStatusTimer = null;
+const UPDATE_STATUS_CLEAR_MS = 3000;
+
+/**
+ * 「更新を確認」の結果を表示する。前の表示が残していた消去のタイマーは必ず止める。
+ * @param {string} text - 表示する文言
+ * @param {boolean} [autoClear] - true なら UPDATE_STATUS_CLEAR_MS 後に消す（この表示のままのときだけ）
+ */
+function setUpdateStatus(text, autoClear = false) {
+    clearTimeout(updateStatusTimer);
+    updateStatusTimer = null;
     const statusEl = document.getElementById('update-check-status');
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    if (autoClear) {
+        updateStatusTimer = setTimeout(() => {
+            updateStatusTimer = null;
+            statusEl.textContent = '';
+        }, UPDATE_STATUS_CLEAR_MS);
+    }
+}
+
+async function checkForUpdate() {
     if (!swRegistration) {
-        if (statusEl) statusEl.textContent = 'Service Workerが未登録です';
+        setUpdateStatus('Service Workerが未登録です');
         return;
     }
 
-    if (statusEl) statusEl.textContent = '確認中...';
+    setUpdateStatus('確認中...');
 
     try {
         // 既にwaitingのSWがある場合
         if (swRegistration.waiting) {
-            if (statusEl) statusEl.textContent = '新しいバージョンを検出しました';
+            setUpdateStatus('新しいバージョンを検出しました');
             showUpdateBanner();
             return;
         }
@@ -2678,7 +2700,7 @@ async function checkForUpdate() {
 
         // update()後に即座にwaitingになった場合
         if (swRegistration.waiting) {
-            if (statusEl) statusEl.textContent = '新しいバージョンを検出しました';
+            setUpdateStatus('新しいバージョンを検出しました');
             showUpdateBanner();
             return;
         }
@@ -2699,18 +2721,15 @@ async function checkForUpdate() {
                 }
             });
             if (swRegistration.waiting) {
-                if (statusEl) statusEl.textContent = '新しいバージョンを検出しました';
+                setUpdateStatus('新しいバージョンを検出しました');
                 showUpdateBanner();
                 return;
             }
         }
 
-        if (statusEl) statusEl.textContent = '最新バージョンです';
-        setTimeout(() => {
-            if (statusEl) statusEl.textContent = '';
-        }, 3000);
+        setUpdateStatus('最新バージョンです', true);
     } catch (e) {
-        if (statusEl) statusEl.textContent = '確認に失敗しました';
+        setUpdateStatus('確認に失敗しました');
     }
 }
 

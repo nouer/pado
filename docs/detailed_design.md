@@ -6,11 +6,12 @@
 
 | 項目 | 値 |
 |------|-----|
-| 要素ID | `scroll-to-top-btn` |
-| 位置 | `position: fixed`、左上 |
+| 要素ID | `scroll-top-btn` |
+| 位置 | `position: fixed`、左上（上・左とも `--scroll-top-inset` = 8px、大きさ `--scroll-top-size` = 36px） |
 | 機能 | クリックでページ先頭へスクロール |
 | 表示 | 常時表示 |
-| CSS クラス | `scroll-to-top-btn no-print` |
+| CSS クラス | `scroll-top-btn` |
+| トーストとの関係 | トーストはこのボタンに重ならない（4.8 の「表示位置」） |
 
 ### 1.2 バージョン情報表示
 
@@ -276,7 +277,7 @@
 | 関数 | `showToast(text, type)` |
 | 成功通知 | 3秒後に自動消去 |
 | エラー通知 | 手動クローズ（×ボタン） |
-| 表示位置 | 画面上部中央 |
+| 表示位置 | 画面上部中央。左右とも、トップへ戻るボタンの右端から `--toast-btn-gap`（8px）空けた位置（画面の端から 52px）より内側に収める。幅は `min-width: min(280px, 100% - 104px)`・`max-width: min(90%, 100% - 104px)`（% は固定配置の基準＝スクロールバーを除いた画面の幅）。PC・タブレットでは従来どおり、幅 367px 以下のスマホでも左上のボタンに重ならない |
 
 ### 4.9 帳票詳細表示
 
@@ -487,6 +488,7 @@ DB の読み書き（`openDB`・`runWriteTx`・`getFromStore`・`getAllFromStore
 | ビルド日時 | `#app-build-time` に `APP_INFO.buildTime` を表示 |
 | 表示の時期 | 起動時の `initVersionInfo()` で入れる（設定タブを開く前から表示済み） |
 | 「更新を確認」ボタン | `#check-update-btn`。Service Worker の更新を確認する |
+| 確認の表示 | `#update-check-status`。「確認中...」「最新バージョンです」「確認に失敗しました」「新しいバージョンを検出しました」「Service Workerが未登録です」を `setUpdateStatus` で出す。「最新バージョンです」だけ3秒後（`UPDATE_STATUS_CLEAR_MS`）に消す。表示を出すたびに前の消去のタイマーを止めるので、3秒経つ前に次の確認を始めても、後から出した表示は消えない |
 | 「ユーザーマニュアル」ボタン | `#settings-manual-link`。`/manual.html` を別タブで開く |
 
 ---

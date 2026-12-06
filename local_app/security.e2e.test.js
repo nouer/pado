@@ -43,14 +43,16 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
  * version.js の buildTime を「次の版」に書き換えて返す（新しい版を配った状態を作る）。
  * Service Worker の取得はページの要求ではないので、page.setRequestInterception では差し替えられない。
  * お知らせ（notify.html）はトーストを奪うので 404 を返す。state.swStatus を入れると sw.js をその状態で返す。
+ * state.swHold に Promise を入れると、sw.js の応答をそれが解決するまで止める（確認中の状態を作る）。
  * 127.0.0.1 は安全なオリジンなので、Service Worker がそのまま動く。
  */
 function startSwapServer() {
-    const state = { next: 0, swStatus: 0 };
+    const state = { next: 0, swStatus: 0, swHold: null };
     const upstream = new URL(BASE_URL);
-    const server = http.createServer((req, res) => {
+    const server = http.createServer(async (req, res) => {
         const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
         if (pathname === '/notify.html') { res.writeHead(404); res.end(); return; }
+        if (pathname === '/sw.js' && state.swHold) await state.swHold;
         if (pathname === '/sw.js' && state.swStatus) { res.writeHead(state.swStatus); res.end(); return; }
         const swap = state.next > 0 && (pathname === '/sw.js' || pathname === '/version.js');
         const headers = { ...req.headers, host: upstream.host };
@@ -1321,11 +1323,12 @@ describe('セキュリティ・不具合修正 E2E', () => {
     const hasWaiting = (p = page) => p.evaluate(async () => !!(await navigator.serviceWorker.getRegistration()).waiting);
 
     /** テスト用の配信（sw.js を差し替えられる）でアプリを開き、Service Worker の制御下に入るまで待つ */
-    async function openViaSwap() {
+    async function openViaSwap({ beforeLoad } = {}) {
         swap.state.next = 0;
         swap.state.swStatus = 0;
+        swap.state.swHold = null;
         // url が BASE_URL でないので openFreshPage は起動を待たない。ここで待つ
-        await openFreshPage({ url: swap.url, allowNotify: true });
+        await openFreshPage({ url: swap.url, allowNotify: true, beforeLoad });
         await waitReady();
         await waitControlled();
     }
@@ -1487,4 +1490,131 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await page.click('#scroll-top-btn');   // 実際のマウスで押す
         await page.waitForFunction(() => window.scrollY === 0, { timeout: 10000, polling: 50 });
     });
+    /**
+     * 1秒以上の setTimeout をページの時計から外し、window.__advance(ms) で進めたときだけ動かす。
+     * 短いタイマー（描画・trackPending の 0ms など）は本物のまま動かす。固定の時間を待たずに「3秒後」を作る
+     */
+    const installManualClock = (p) => p.evaluateOnNewDocument(() => {
+        const realSet = window.setTimeout.bind(window);
+        const realClear = window.clearTimeout.bind(window);
+        const held = new Map();
+        let now = 0;
+        let seq = 0;
+        window.setTimeout = function (fn, ms, ...args) {
+            if (typeof fn !== 'function' || !(Number(ms) >= 1000)) return realSet(fn, ms, ...args);
+            const id = 1e9 + (++seq);
+            held.set(id, { due: now + Number(ms), fn, args });
+            return id;
+        };
+        window.clearTimeout = function (id) {
+            if (held.has(id)) held.delete(id);
+            else realClear(id);
+        };
+        window.__advance = (ms) => {
+            const until = now + ms;
+            for (;;) {
+                const next = [...held.entries()].filter(([, t]) => t.due <= until).sort((a, b) => a[1].due - b[1].due)[0];
+                if (!next) break;
+                held.delete(next[0]);
+                now = next[1].due;
+                next[1].fn(...next[1].args);
+            }
+            now = until;
+        };
+    });
+
+    test('UPD-004: 「最新バージョンです」を3秒後に消すタイマーは、その後に出した確認の表示（失敗・確認中・更新あり）を消さない', async () => {
+        await openViaSwap({ beforeLoad: installManualClock });
+        await clickTab('settings');
+        const status = () => page.$eval('#update-check-status', el => el.textContent);
+        const advance = (ms) => page.evaluate(m => window.__advance(m), ms);
+        const showLatest = async () => {
+            await click('#check-update-btn');
+            await waitUpdateStatus('最新バージョンです');
+        };
+
+        // 自分が出した表示は、3秒経つと消える
+        await showLatest();
+        await advance(2999);
+        expect(await status()).toBe('最新バージョンです');
+        await advance(1);
+        expect(await status()).toBe('');
+
+        // 最新です → 3秒経つ前に失敗 → 3秒経っても失敗が残る
+        await showLatest();
+        swap.state.swStatus = 503;
+        await click('#check-update-btn');
+        await waitUpdateStatus('確認に失敗しました');
+        await advance(3000);
+        expect(await status()).toBe('確認に失敗しました');
+        swap.state.swStatus = 0;
+
+        // 最新です → 3秒経つ前に次の確認（応答が来ない間は確認中）→ 3秒経っても確認中が残る
+        await showLatest();
+        let release;
+        swap.state.swHold = new Promise(r => { release = r; });
+        await click('#check-update-btn');
+        await waitUpdateStatus('確認中...');
+        await advance(3000);
+        expect(await status()).toBe('確認中...');
+        swap.state.swHold = null;
+        release();
+        // 応答が来て出した「最新です」は、それ自身のタイマーで消える
+        await waitUpdateStatus('最新バージョンです');
+        await advance(3000);
+        expect(await status()).toBe('');
+
+        // 最新です → 3秒経つ前に新しい版を見つける → 3秒経っても更新ありが残る
+        await showLatest();
+        swap.state.next = 4;
+        await click('#check-update-btn');
+        await waitUpdateStatus('新しいバージョンを検出しました');
+        await advance(3000);
+        expect(await status()).toBe('新しいバージョンを検出しました');
+        expect(await bannerShown()).toBe(true);
+        expect(pageErrors).toEqual([]);
+    });
+
+    /** 2つの矩形が重なるか（辺が接するだけなら重ならない） */
+    const overlaps = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+    /** トーストとトップへ戻るボタンの間に空ける幅（px）。接するほど近いと押し分けにくい */
+    const TOAST_BTN_GAP = 8;
+
+    for (const [width, height] of [[375, 667], [360, 640], [320, 568], [768, 1024], [1280, 900]]) {
+        test(`TST-001: 幅 ${width}px で、自動では消えないトースト（サンプルの取り込みのお知らせ）がトップへ戻るボタンに重ならない`, async () => {
+            await openFreshPage({ beforeLoad: (p) => p.setViewport({ width, height }) });
+            await waitToast(/サンプルデータを読み込みました/);
+            // 出るときの動き（toast-in）が終わってから測る
+            await page.waitForFunction(() => document.getElementById('toast').getAnimations().length === 0, { polling: 50 });
+            const m = await page.evaluate(() => {
+                const rect = (id) => {
+                    const r = document.getElementById(id).getBoundingClientRect();
+                    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+                };
+                const hit = (id) => {
+                    const el = document.getElementById(id);
+                    const r = el.getBoundingClientRect();
+                    return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
+                };
+                return {
+                    toast: rect('toast'), btn: rect('scroll-top-btn'),
+                    btnHit: hit('scroll-top-btn'), closeHit: hit('toast-close'),
+                    scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth
+                };
+            });
+            expect(m.toast.width).toBeGreaterThan(0);
+            // ボタンの周りに TOAST_BTN_GAP を足した範囲にも入らない
+            const g = TOAST_BTN_GAP;
+            const btnArea = { left: m.btn.left - g, right: m.btn.right + g, top: m.btn.top - g, bottom: m.btn.bottom + g };
+            expect(overlaps(m.toast, btnArea)).toBe(false);
+            // トーストは画面の中に収まり、横にはみ出さない
+            expect(m.toast.left).toBeGreaterThanOrEqual(0);
+            expect(m.toast.right).toBeLessThanOrEqual(width);
+            expect(m.scrollW).toBeLessThanOrEqual(m.innerW);
+            // どちらのボタンも、ほかの要素に覆われずに押せる
+            expect(m.btnHit).toBe(true);
+            expect(m.closeHit).toBe(true);
+            expect(pageErrors).toEqual([]);
+        });
+    }
 });
