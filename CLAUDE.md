@@ -47,6 +47,10 @@ docker compose run --rm pado-test npm test               # ユニット＋E2E
 docker compose run --rm pado-test npm run test:usecases  # ユースケースE2E
 ```
 
+### ベースイメージの digest を更新する
+
+`Dockerfile`（`nginx:alpine`）と `Dockerfile.test`（`node:18-alpine`）の `FROM` は、タグに digest を付けて固定している。上げるときは `docker pull nginx:alpine` などで新しいイメージを取り、`docker inspect --format '{{index .RepoDigests 0}}' nginx:alpine` で出た `sha256:…` に書き換え、`bash scripts/test.sh` が通ることを確かめてから、その digest だけを変えるコミットにする。CI の actions はコミット SHA で固定し、行末に版をコメントで残す（`gh api repos/actions/checkout/git/ref/tags/<版>` で SHA を引く）。apk のパッケージ（chromium 等）は倉庫から古い版が消えるので固定せず、`scripts/test.sh` の「ブラウザの版」の段で実際の版をログに出す。
+
 ## コーディング規約
 
 - `pado.calc.js` には純粋関数のみ（DOM操作・IndexedDB操作禁止）
