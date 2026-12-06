@@ -42,6 +42,7 @@ describe('E2E Test: Pado App', () => {
                 req.on('error', () => resolve(false));
             });
             if (ok) break;
+            // 応答が来るまで1秒おきに聞き直す（条件つきの見回し。30回で諦める）
             await new Promise(r => setTimeout(r, 1000));
         }
 
@@ -180,8 +181,12 @@ describe('E2E Test: Pado App', () => {
         }
     };
 
-    // UI描画完了待ち（IndexedDB非同期処理を含むDOM更新後）
-    const waitForUI = () => page.evaluate(() => new Promise(r => setTimeout(r, 50)));
+    // UI描画完了待ち。アプリは DB の読み書き・fetch の途中だけ <html data-pending> を付け、
+    // 続きの描画まで終えてから外す（script.js の trackPending）。固定の時間は待たない
+    const waitForUI = () => page.waitForFunction(
+        () => !document.documentElement.dataset.pending,
+        { timeout: 10000, polling: 50 }
+    );
 
     // オーバーレイ表示待ち
     const waitOverlayOpen = async (id) => {
@@ -314,9 +319,14 @@ describe('E2E Test: Pado App', () => {
         try {
             await freshPage.goto(baseUrl, { waitUntil: 'networkidle2', timeout: 60000 });
             await freshPage.waitForFunction(() => document.body.dataset.appReady === 'true', { timeout: 30000, polling: 100 });
-            await freshPage.evaluate(() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))));
+            // console のメッセージは非同期で届く。届くまで（期限つきで）待つ
+            const findInitLog = () => consoleLogs.find(t => /\[Pado\] init:.*ms/.test(t));
+            const deadline = Date.now() + 10000;
+            while (!findInitLog() && Date.now() < deadline) {
+                await new Promise(r => setTimeout(r, 50));
+            }
 
-            const initLog = consoleLogs.find(t => /\[Pado\] init:.*ms/.test(t));
+            const initLog = findInitLog();
             expect(initLog).toBeTruthy();
 
         } finally {

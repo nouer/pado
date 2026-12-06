@@ -15,7 +15,7 @@ function generateId() {
 
 async function hashString(str) {
     const data = new TextEncoder().encode(str);
-    const buf = await crypto.subtle.digest('SHA-256', data);
+    const buf = await trackPending(crypto.subtle.digest('SHA-256', data));
     return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
@@ -60,10 +60,31 @@ function numText(value, fallback) {
 const UNIT_OPTIONS = ['式','個','本','枚','台','セット','時間','人月','人日','kg','m','㎡'];
 
 // ============================================================
+// 処理中の印
+// ============================================================
+// DB の読み書き・fetch・ファイルの読み込みの途中は <html data-pending="件数"> を付け、
+// すべて終わったら外す。E2E は固定の時間を待たず、この印が消えるのを待つ。
+// 数を減らすのは次の task にする。await の続き（描画）は microtask で先に走り、
+// 続きが新しい読み書きを始めたときは減らす前に数が増えるので、0 になるのは描き終えた後だけになる
+let pendingCount = 0;
+
+function trackPending(promise) {
+    pendingCount++;
+    document.documentElement.dataset.pending = String(pendingCount);
+    const done = () => setTimeout(() => {
+        pendingCount--;
+        if (pendingCount === 0) delete document.documentElement.dataset.pending;
+        else document.documentElement.dataset.pending = String(pendingCount);
+    }, 0);
+    promise.then(done, done);
+    return promise;
+}
+
+// ============================================================
 // IndexedDB
 // ============================================================
 function openDB() {
-    return new Promise((resolve, reject) => {
+    return trackPending(new Promise((resolve, reject) => {
         const req = indexedDB.open('PadoDB', 1);
         req.onupgradeneeded = (e) => {
             const db = e.target.result;
@@ -104,7 +125,7 @@ function openDB() {
         };
         req.onsuccess = (e) => resolve(e.target.result);
         req.onerror = (e) => reject(e.target.error);
-    });
+    }));
 }
 
 /**
@@ -114,7 +135,7 @@ function openDB() {
  * @param {(tx: IDBTransaction) => *} enqueue - 戻り値はそのまま resolve される
  */
 function runWriteTx(storeNames, enqueue) {
-    return new Promise((resolve, reject) => {
+    return trackPending(new Promise((resolve, reject) => {
         let result;
         let settled = false;
         const fail = (err) => {
@@ -132,7 +153,7 @@ function runWriteTx(storeNames, enqueue) {
             try { tx.abort(); } catch (e) { /* 既に終わっている */ }
             fail(error);
         }
-    });
+    }));
 }
 
 // 汎用CRUD
@@ -145,23 +166,23 @@ function updateInStore(storeName, data) {
 }
 
 function getFromStore(storeName, id) {
-    return new Promise((resolve, reject) => {
+    return trackPending(new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readonly');
         const store = tx.objectStore(storeName);
         const req = store.get(id);
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
-    });
+    }));
 }
 
 function getAllFromStore(storeName) {
-    return new Promise((resolve, reject) => {
+    return trackPending(new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readonly');
         const store = tx.objectStore(storeName);
         const req = store.getAll();
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
-    });
+    }));
 }
 
 function deleteFromStore(storeName, id) {
@@ -169,14 +190,14 @@ function deleteFromStore(storeName, id) {
 }
 
 function getByIndex(storeName, indexName, value) {
-    return new Promise((resolve, reject) => {
+    return trackPending(new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readonly');
         const store = tx.objectStore(storeName);
         const index = store.index(indexName);
         const req = index.getAll(value);
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
-    });
+    }));
 }
 
 function clearStore(storeName) {
@@ -2229,10 +2250,10 @@ async function checkNotification() {
         const enabled = await getSetting('notification_enabled');
         if (enabled === false) return;
 
-        const res = await fetch(NOTIFY_URL + '?_t=' + Date.now(), { cache: 'no-store' });
+        const res = await trackPending(fetch(NOTIFY_URL + '?_t=' + Date.now(), { cache: 'no-store' }));
         if (!res.ok) return;
 
-        const html = await res.text();
+        const html = await trackPending(res.text());
         const newHash = await hashString(html);
         const savedHash = await getSetting('notification_hash');
 
@@ -2443,7 +2464,7 @@ async function importData(event) {
 
     let data;
     try {
-        data = JSON.parse(await file.text());
+        data = JSON.parse(await trackPending(file.text()));
     } catch {
         fail('JSONファイルの形式が不正です');
         return;
@@ -2488,10 +2509,10 @@ function updateSampleImportAvailability() {
 
 /** サンプルを取得して検証する。失敗すれば例外 */
 async function fetchSampleData() {
-    const response = await fetch('/sample_data.json', { cache: 'no-store' });
+    const response = await trackPending(fetch('/sample_data.json', { cache: 'no-store' }));
     if (!response.ok) throw new Error('ダウンロードに失敗しました (HTTP ' + response.status + ')');
     const existingPartnerIds = (await getAllFromStore('partners')).map(p => p.id);
-    const v = validateImportData(await response.json(), { existingPartnerIds });
+    const v = validateImportData(await trackPending(response.json()), { existingPartnerIds });
     if (!v.valid) throw new Error(v.errors.join('\n'));
     return v.data;
 }

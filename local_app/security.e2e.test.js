@@ -81,6 +81,8 @@ describe('セキュリティ・不具合修正 E2E', () => {
     async function openFreshPage({ url = BASE_URL, allowNotify = false, beforeLoad } = {}) {
         // 直前のコンテキストの破棄（Service Worker の停止）と重なると一度だけ失敗することがあるので、1回だけやり直す
         context = await browser.createIncognitoBrowserContext()
+            // 固定の待ちを残す: 失敗したときだけ、ブラウザ側の破棄が進むのを少し置いてからやり直す。
+            // 待つ相手はブラウザ内部の後始末で、ページから見える条件が無い
             .catch(async () => { await sleep(500); return browser.createIncognitoBrowserContext(); });
         page = await context.newPage();
         page.setDefaultTimeout(20000);
@@ -157,6 +159,12 @@ describe('セキュリティ・不具合修正 E2E', () => {
     );
 
     const toastText = () => page.$eval('#toast-text', el => el.textContent);
+
+    /** アプリの DB の読み書き・fetch と、その後の描画が終わるのを待つ（script.js の trackPending が付ける印） */
+    const waitIdle = () => page.waitForFunction(
+        () => !document.documentElement.dataset.pending,
+        { timeout: 20000, polling: 50 }
+    );
 
     /** DB を直接読む（アプリの関数は使わない） */
     const dbAll = (store) => page.evaluate((s) => new Promise((resolve, reject) => {
@@ -281,7 +289,10 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(msg).toMatch(/インポートに失敗しました/);
         expect(await dbCounts()).toEqual(before);
         await clickSubTab('estimate');
-        await sleep(300);
+        await page.waitForFunction(() => document.getElementById('doc-list').dataset.docType === 'estimate', { polling: 50 });
+        await waitIdle();
+        // 描き終えた一覧に、属性として入ったスクリプトが無い
+        expect(await page.evaluate(() => document.querySelectorAll('#doc-list [onerror], #doc-list [onclick]').length)).toBe(0);
         expect(await page.evaluate(() => window.__x)).toEqual([]);
         expect(pageErrors).toEqual([]);
     });
@@ -440,7 +451,8 @@ describe('セキュリティ・不具合修正 E2E', () => {
             btn.click(); btn.click(); btn.click();
         });
         await waitToast(/保存しました/);
-        await sleep(800);
+        // 3回の押下で始まった保存がすべて終わる（DB の書き込みが残っていない）まで待ってから数える
+        await waitIdle();
         expect((await docsOf('estimate')).length).toBe(before + 1);
     });
 
@@ -491,10 +503,11 @@ describe('セキュリティ・不具合修正 E2E', () => {
         // エクスポート（実際にダウンロードされたファイルを使う）
         await clickTab('settings');
         await click('#btn-export');
+        // ダウンロードのファイルができるまで、期限つきで見に行く（書き出しの終わりはページから見えない）
         let file;
-        for (let i = 0; i < 100 && !file; i++) {
+        const deadline = Date.now() + 10000;
+        while (!(file = fs.readdirSync(downloadDir).find(f => f.endsWith('.json'))) && Date.now() < deadline) {
             await sleep(100);
-            file = fs.readdirSync(downloadDir).find(f => f.endsWith('.json'));
         }
         expect(file).toBeTruthy();
         const exported = JSON.parse(fs.readFileSync(path.join(downloadDir, file), 'utf-8'));
@@ -523,7 +536,8 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await waitToast(/削除しました/);
         expect(await page.$eval('#setting-company-name', el => el.value)).toBe('');
         await reload();
-        await sleep(500);
+        // 起動時のサンプルの自動読み込み（appReady の前）を含め、読み書きが終わってから数える
+        await waitIdle();
         const counts = await dbCounts();
         expect(counts.documents).toBe(0);
         expect(counts.partners).toBe(0);
@@ -583,8 +597,16 @@ describe('セキュリティ・不具合修正 E2E', () => {
             await fetch('/notify.html?_t=' + Date.now());
             await fetch('/notify.html');
             await fetch('/manifest.json');
+            // 目印: キャッシュに入れてよく、事前のキャッシュに無いページ。これがキャッシュに入るまで待てば、
+            // 先に投げたお知らせの要求も Service Worker が処理し終えている
+            await fetch('/promotion.html');
         });
-        await sleep(500);
+        await page.waitForFunction(async () => {
+            for (const name of await caches.keys()) {
+                if (await (await caches.open(name)).match('/promotion.html')) return true;
+            }
+            return false;
+        }, { timeout: 10000, polling: 100 });
         const urls = await page.evaluate(async () => {
             const out = [];
             for (const name of await caches.keys()) {
@@ -613,13 +635,13 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await page.waitForSelector('.doc-card');
         await page.evaluate(() => [...document.querySelector('.doc-card').querySelectorAll('button')].find(b => b.textContent === '複製').click());
         await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
-        await sleep(500);
+        await waitIdle();
         expect(await page.$eval('#doc-number', el => el.value)).toBe('(自動採番)');
         await click('#btn-cancel-doc');
         page._dialogAnswers.push('1');
         await page.evaluate(() => [...document.querySelector('.doc-card').querySelectorAll('button')].find(b => b.textContent === '変換').click());
         await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 100 });
-        await sleep(500);
+        await waitIdle();
         expect(await page.$eval('#doc-number', el => el.value)).toBe('(自動採番)');
         expect(await page.$eval('#doc-source-link', el => el.textContent)).toMatch(/から作成されます/);
     });
@@ -668,7 +690,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await openNewDoc('receipt', { name: 'カード払い', price: '60000' });
         await page.select('#doc-payment-method', 'credit_card');
         await page.evaluate(() => document.getElementById('doc-payment-method').dispatchEvent(new Event('change', { bubbles: true })));
-        await sleep(300);
+        await waitIdle();
         expect(await page.$eval('#stamp-notice', el => el.style.display)).toBe('none');
         await saveDoc();
         const doc = (await docsOf('receipt')).find(d => (d.lineItems || [])[0]?.name === 'カード払い');
@@ -898,15 +920,29 @@ describe('セキュリティ・不具合修正 E2E', () => {
         const ids = await page.evaluate(async () => {
             // 請求書の読み出しだけを遅らせ、後から始めた見積書の描画より遅く終わるようにする
             const orig = getByIndex;
-            getByIndex = async (store, index, value) => {
+            let releaseInvoice;
+            const invoiceGate = new Promise(res => { releaseInvoice = res; });
+            getByIndex = (store, index, value) => trackPending((async () => {
                 const r = await orig(store, index, value);
-                if (value === 'invoice') await new Promise(res => setTimeout(res, 400));
+                if (value === 'invoice') await invoiceGate;
                 return r;
-            };
+            })());
+            const idle = () => new Promise(res => {
+                const check = () => (document.documentElement.dataset.pending ? setTimeout(check, 20) : res());
+                check();
+            });
             try {
+                // 前の描画の目印を消し、これから描く見積書の一覧だけを待てるようにする
+                document.getElementById('doc-list').dataset.docType = '';
                 switchDocSubTab('invoice');
                 switchDocSubTab('estimate');
-                await new Promise(res => setTimeout(res, 900));
+                // 見積書の一覧を描き終えてから、止めておいた請求書の読み出しを終わらせる（必ず後から終わる）
+                await new Promise(res => {
+                    const check = () => (document.getElementById('doc-list').dataset.docType === 'estimate' ? res() : setTimeout(check, 20));
+                    check();
+                });
+                releaseInvoice();
+                await idle();
             } finally { getByIndex = orig; }
             return [...document.querySelectorAll('#doc-list .doc-card')].map(c => c.dataset.id);
         });

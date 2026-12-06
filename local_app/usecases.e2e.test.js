@@ -37,6 +37,7 @@ describe('Usecase E2E Test: Pado App', () => {
                     .on('error', () => resolve(false));
             });
             if (ok) break;
+            // 応答が来るまで1秒おきに聞き直す（条件つきの見回し。30回で諦める）
             await new Promise(r => setTimeout(r, 1000));
         }
 
@@ -147,8 +148,12 @@ describe('Usecase E2E Test: Pado App', () => {
         }
     };
 
-    // UI描画完了待ち
-    const waitForUI = () => page.evaluate(() => new Promise(r => setTimeout(r, 50)));
+    // UI描画完了待ち。アプリは DB の読み書き・fetch の途中だけ <html data-pending> を付け、
+    // 続きの描画まで終えてから外す（script.js の trackPending）。固定の時間は待たない
+    const waitForUI = () => page.waitForFunction(
+        () => !document.documentElement.dataset.pending,
+        { timeout: 10000, polling: 50 }
+    );
 
     // オーバーレイ表示待ち
     const waitOverlayOpen = async (id) => {

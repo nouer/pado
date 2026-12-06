@@ -64,12 +64,15 @@ const clickTab = async (selector) => {
 };
 ```
 
-#### waitForUI — 最小 UI 更新待ち
+#### waitForUI — DB の読み書きと描画の完了待ち
 
-DOM 更新の反映を待つ最小限のヘルパー。`requestAnimationFrame` はヘッドレス Chrome で発火しないため `setTimeout` を使用する（後述）。
+アプリは DB の読み書き・fetch の途中だけ `<html data-pending>` を付け、続きの描画まで終えてから外す（`script.js` の `trackPending`）。`waitForUI` はこれが外れるのを待つ。以前は 50ms の固定の待ちだったが、DB の処理が 50ms を超えると次の確認が先に走る（2026-12 に置き換え）。
 
 ```javascript
-const waitForUI = () => page.evaluate(() => new Promise(r => setTimeout(r, 50)));
+const waitForUI = () => page.waitForFunction(
+    () => !document.documentElement.dataset.pending,
+    { timeout: 10000, polling: 50 }
+);
 ```
 
 #### waitOverlayOpen / waitOverlayClosed — オーバーレイ表示/非表示
@@ -221,11 +224,14 @@ await page.waitForFunction(() => someCondition(), { timeout: 5000, polling: 100 
 // ❌ Before: ハング
 const waitForUI = () => page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
 
-// ✅ After: setTimeout で代替
-const waitForUI = () => page.evaluate(() => new Promise(r => setTimeout(r, 50)));
+// ✅ After: アプリの目印を、間隔を指定したポーリングで待つ
+const waitForUI = () => page.waitForFunction(
+    () => !document.documentElement.dataset.pending,
+    { timeout: 10000, polling: 50 }
+);
 ```
 
-> **背景**: ヘッドレスモードでは画面描画が行われないため、`requestAnimationFrame` のコールバックが呼ばれない。`setTimeout` による短い遅延で代替する。
+> **背景**: ヘッドレスモードでは画面描画が行われないため、`requestAnimationFrame` のコールバックが呼ばれない。いったん `setTimeout` の短い遅延で代替したが、固定の時間では DB の処理が長引いたときに間に合わないため、アプリが付ける `data-pending` の印を待つ形にした。
 
 ---
 
@@ -301,7 +307,7 @@ networks:
 
 - [ ] テストコード内の `setTimeout` を洗い出す
 - [ ] 各 `setTimeout` をイベント駆動ヘルパーに置換する
-- [ ] 意図的な遅延（アニメーション待ち等）は `waitForUI()` に統一する
+- [ ] DB や描画の完了は、アプリの目印（`data-pending` 等）を `waitForUI()` で待つ。固定の時間は待たない
 
 ### Docker Chrome 互換性対応
 

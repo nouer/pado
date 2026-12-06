@@ -22,6 +22,21 @@ docker compose run --rm pado-test npm run test:usecases  # ユースケース
 
 E2E の Chrome は `--unsafely-treat-insecure-origin-as-secure=http://pado-app` で起動し、Service Worker と `crypto.subtle`（お知らせの比較）を検証環境でも動かす。`window.open` は `evaluateOnNewDocument` で止め、別タブを残さない。1件の期限は120秒。
 
+#### 待ち方
+
+E2E は固定の時間を待たない。画面の状態・トーストの文言・DB の中身・アプリが残す目印のどれかを、期限つきで待つ。アプリの目印は次の2つである。
+
+- `<html data-pending>`：DB の読み書き・fetch・ファイルの読み込みの途中だけ付き、続きの描画まで終えたら外れる（`script.js` の `trackPending`）。`waitForUI()`（`e2e.test.js`・`usecases.e2e.test.js`）と `waitIdle()`（`security.e2e.test.js`）はこれが外れるのを待つ
+- `#doc-list` の `data-doc-type`：その種別の一覧を描き終えた印
+
+固定の待ちとして残すのは次だけで、どれも条件を見ながら回す間隔か、ページから見えない相手を待つものである。
+
+| 場所 | 何を待つか | 残す理由 |
+|---|---|---|
+| `e2e.test.js`・`usecases.e2e.test.js` の `beforeAll` | 配信が応答するまで1秒おきに聞き直す（30回まで） | 条件つきの見回しの間隔 |
+| `e2e.test.js`（INIT-006）・`e2e.test.js`／`usecases.e2e.test.js`／`security.e2e.test.js` のエクスポート | console の記録・ダウンロードのファイルができるまで見回す | ページの外（Node 側）で起きることで、`waitForFunction` で待てない。期限つき |
+| `security.e2e.test.js` の `openFreshPage` | コンテキストの作成に失敗したときだけ 500ms 置いてやり直す | 待つ相手がブラウザ内部の後始末で、ページから見える条件が無い |
+
 ---
 
 ## 2. 単体テスト仕様
@@ -533,7 +548,7 @@ E2E の Chrome は `--unsafely-treat-insecure-origin-as-secure=http://pado-app` 
 | BUG-023 | 保存済みの帳票の保存し直し | ステータス・備考だけなら金額は変わらない。単価を変えると計算し直し、トーストに旧→新の合計を出す |
 | BUG-024 | 選んだ取引先が別タブで削除された | 帳票を保存しない |
 | BUG-025 | 年度なしの番号が前年度に1001件ある状態で、翌年度に新規保存 | 保存でき、番号は `INV-1002`（重ならない） |
-| BUG-026 | 請求書の読み出しを遅らせ、請求書→見積書と続けて切り替える | 一覧は見積書の帳票だけ（後から終わった古い描画で上書きしない） |
+| BUG-026 | 請求書の読み出しを止めておき、請求書→見積書と続けて切り替え、見積書を描き終えてから請求書の読み出しを終わらせる | 一覧は見積書の帳票だけ（後から終わった古い描画で上書きしない） |
 
 ---
 

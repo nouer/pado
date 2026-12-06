@@ -440,6 +440,10 @@
 
 `loadDocList()` は呼ぶたびに世代の番号を進め、読み出しの後で自分が最新の世代でなければ画面へ書かずに終わる。種別やタブを素早く切り替えたとき、先に始めて後から終わった描画が、最後に選んだ種別の一覧を上書きしないためである。描き終えたら `#doc-list` の `data-doc-type` に、描いた種別を記す。
 
+### 処理中の印（`trackPending`）
+
+DB の読み書き（`openDB`・`runWriteTx`・`getFromStore`・`getAllFromStore`・`getByIndex`）と、fetch・`file.text()`・`crypto.subtle.digest` の途中は、`<html>` に `data-pending="件数"` を付ける。件数を減らすのは処理が終わった次の task で、`await` の続き（描画）は microtask で先に走る。続きが新しい読み書きを始めた場合は減らす前に件数が増えるので、印が外れるのは描き終えた後になる。画面の見た目には使わず、E2E が固定の時間でなく「終わった」ことを待つための印である。
+
 #### インラインクリティカルCSS
 
 - `<head>` 内の `<link rel="stylesheet">` より前に `<style>` タグでクリティカルCSSをインライン展開
