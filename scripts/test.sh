@@ -5,7 +5,7 @@
 #
 # 環境変数:
 #   TEST_TIMEOUT_SEC   1段あたりの期限（既定 900 秒）。超えたら止めて失敗にする
-#   E2E_COVERAGE_MIN   E2E での script.js の行の到達率の下限（%、既定 0＝見ない）。0 で見ない
+#   E2E_COVERAGE_MIN   E2E での script.js の行の到達率の下限（%、既定 93）。0 で見ない
 #   COMPOSE_PROJECT_NAME / PADO_SUBNET / PADO_PORT  他の環境と衝突させないときに指定
 cd "$(dirname "$0")/.."
 set -euo pipefail
@@ -38,4 +38,4 @@ step "ユニット＋E2E" docker compose run --rm pado-test npm test
 # ユースケース（usecases.e2e.test.js）。状態を共有して順に流すので別に回す
 step "ユースケース" docker compose run --rm pado-test npm run test:usecases
 # E2E 全体（e2e・security・usecases）で script.js の行のどこまでが動いたか。E2E_COVERAGE_MIN を下回れば失敗
-step "script.js のカバレッジ（E2E）" docker compose run --rm --no-deps -e E2E_COVERAGE_MIN="${E2E_COVERAGE_MIN:-0}" pado-test node tools/e2e_coverage.js report
+step "script.js のカバレッジ（E2E）" docker compose run --rm --no-deps -e E2E_COVERAGE_MIN="${E2E_COVERAGE_MIN:-93}" pado-test node tools/e2e_coverage.js report

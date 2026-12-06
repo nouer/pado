@@ -961,4 +961,297 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await importJson({ appName: 'pado', partners: [{ id: 'partner-001', partnerCode: 'P0001', name: '上書きされた名前', partnerType: 'customer' }] });
         expect((await dbAll('partners')).find(p => p.id === 'partner-001').name).toBe(original.name);
     });
+
+    // ============================================================
+    // 到達していなかった処理（tools/e2e_coverage.js の集計で見つけたもの）
+    // ============================================================
+    const setValue = (sel, v) => page.evaluate((s2, val) => {
+        const el = document.querySelector(s2);
+        if (el.type === 'checkbox') el.checked = val; else el.value = val;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    }, sel, v);
+    const settingOf = async (key) => ((await dbAll('app_settings')).find(r => r.id === key) || {}).value;
+
+    test('COV-001: 帳票番号の設定を画面で変えて保存すると、プレビュー・再読込後の欄・新しい帳票の番号に効く', async () => {
+        await openFreshPage();
+        await clickTab('settings');
+        await page.waitForSelector('#number-format-settings input[data-type="estimate"][data-field="prefix"]');
+        await setValue('#number-format-settings input[data-type="estimate"][data-field="prefix"]', 'MT');
+        await setValue('#number-format-settings select[data-type="estimate"][data-field="separator"]', '_');
+        await setValue('#number-format-settings input[data-type="estimate"][data-field="includeYear"]', false);
+        await setValue('#number-format-settings input[data-type="estimate"][data-field="digits"]', '3');
+        expect(await page.$eval('.number-format-preview[data-type="estimate"]', el => el.textContent)).toBe('例: MT_001');
+        await resetToast();
+        await click('#btn-save-number-format');
+        await waitToast(/帳票番号設定を保存しました/);
+        expect((await settingOf('number_format')).estimate).toEqual({ prefix: 'MT', separator: '_', includeYear: false, digits: 3 });
+        await reload();
+        await clickTab('settings');
+        await page.waitForFunction(() => document.querySelector('#number-format-settings input[data-type="estimate"][data-field="prefix"]')?.value === 'MT', { polling: 50 });
+        await openNewDoc('estimate', { name: '番号の形式' });
+        expect(await saveDoc()).toBe('保存しました');
+        const doc = (await docsOf('estimate')).find(d => (d.lineItems || [])[0]?.name === '番号の形式');
+        expect(doc.docNumber).toBe('MT_001');
+    });
+
+    test('COV-002: 帳票の詳細から「編集」でエディタが開き、「印刷」でその帳票を印刷する', async () => {
+        await openFreshPage();
+        await dbPut('partners', [validPartner()]);
+        await dbPut('documents', [validDoc()]);
+        await reload();
+        await clickSubTab('estimate');
+        await page.waitForSelector('.doc-card[data-id="d-sec"]');
+        const openDetail = async () => {
+            await click('.doc-card[data-id="d-sec"] [data-action="doc-detail"]');
+            await page.waitForFunction(() => document.getElementById('doc-detail-overlay').style.display === '', { polling: 50 });
+            await waitIdle();
+        };
+        await openDetail();
+        await click('#btn-detail-edit');
+        await page.waitForFunction(() => document.getElementById('doc-editor-overlay').style.display === 'flex', { polling: 50 });
+        await waitIdle();
+        expect(await page.$eval('#doc-number', el => el.value)).toBe('QT-2026-9001');
+        expect(await page.$eval('#doc-detail-overlay', el => el.style.display)).toBe('none');
+        await click('#btn-cancel-doc');
+        await openDetail();
+        await click('#btn-detail-print');
+        await page.waitForFunction(() => window.__printed > 0, { polling: 50 });
+        expect(await page.$eval('#print-area', el => el.innerHTML)).toContain('QT-2026-9001');
+        expect(await page.$eval('#doc-detail-overlay', el => el.style.display)).toBe('none');
+    });
+
+    test('COV-003: 請求書・納品書・領収書の詳細と印刷に、支払期限・納品日・但し書き・支払方法・変換元が出る', async () => {
+        await openFreshPage();
+        await dbPut('partners', [validPartner()]);
+        await dbPut('documents', [
+            validDoc({ id: 'd-inv', docType: 'invoice', docNumber: 'INV-2026-9001', dueDate: '2026-06-30', sourceDocId: 'd-x', sourceDocType: 'estimate', sourceDocNumber: 'QT-2026-0042' }),
+            validDoc({ id: 'd-dn', docType: 'delivery_note', docNumber: 'DN-2026-9001', deliveryDate: '2026-05-20' }),
+            validDoc({ id: 'd-rc', docType: 'receipt', docNumber: 'RC-2026-9001', receiptOf: 'お品代として', paymentMethod: 'cash' })
+        ]);
+        await reload();
+        const detailText = async (docType, id) => {
+            await clickSubTab(docType);
+            await page.waitForSelector(`.doc-card[data-id="${id}"]`);
+            await click(`.doc-card[data-id="${id}"] [data-action="doc-detail"]`);
+            await page.waitForFunction(() => document.getElementById('doc-detail-overlay').style.display === '', { polling: 50 });
+            await waitIdle();
+            const text = await page.$eval('#doc-detail-body', el => el.textContent);
+            await click('#btn-detail-close');
+            return text;
+        };
+        const inv = await detailText('invoice', 'd-inv');
+        expect(inv).toMatch(/支払期限\s*(2026-06-30|令和8年6月30日)/);
+        expect(inv).toMatch(/見積書 QT-2026-0042 から作成/);
+        expect(await detailText('delivery_note', 'd-dn')).toMatch(/納品日\s*(2026-05-20|令和8年5月20日)/);
+        const rc = await detailText('receipt', 'd-rc');
+        expect(rc).toMatch(/但し書き\s*お品代として/);
+        expect(rc).toMatch(/支払方法\s*現金/);
+        // 納品書の印刷にも納品日が出る（日付は表示設定に従い西暦か和暦）
+        await click('.doc-card[data-id="d-rc"] [data-action="doc-print"]');
+        await page.waitForFunction(() => window.__printed > 0, { polling: 50 });
+        await clickSubTab('delivery_note');
+        await page.waitForSelector('.doc-card[data-id="d-dn"]');
+        await click('.doc-card[data-id="d-dn"] [data-action="doc-print"]');
+        await page.waitForFunction(() => window.__printed > 1, { polling: 50 });
+        expect(await page.$eval('#print-area', el => el.textContent)).toMatch(/納品日: (2026-05-20|令和8年5月20日)/);
+    });
+
+    test('COV-004: サンプルの取り込みボタンで、全削除の後にサンプルを取り込め、オフラインではボタンが押せない', async () => {
+        await openFreshPage();
+        await clickTab('settings');
+        await click('#btn-delete-all');
+        await confirmOk();
+        await waitToast(/削除しました/);
+        await waitIdle();
+        expect((await dbCounts()).documents).toBe(0);
+        await click('#import-sample-btn');
+        await confirmOk();
+        await page.waitForFunction(() => /インポート完了/.test(document.getElementById('sample-data-message').textContent), { timeout: 20000, polling: 100 });
+        await waitIdle();
+        const counts = await dbCounts();
+        expect(counts.partners).toBe(10);
+        expect(counts.items).toBe(15);
+        expect(counts.documents).toBe(24);
+        expect(await page.$eval('#import-sample-btn', el => el.disabled)).toBe(false);
+        // オフラインになるとボタンを止めて案内を出し、戻れば押せる
+        await page.setOfflineMode(true);
+        await page.waitForFunction(() => document.getElementById('import-sample-btn').disabled
+            && document.getElementById('sample-data-offline-note').style.display === 'block', { polling: 50 });
+        await page.setOfflineMode(false);
+        await page.waitForFunction(() => !document.getElementById('import-sample-btn').disabled, { polling: 50 });
+    });
+
+    test('COV-005: 編集中に別タブで消された帳票・取引先・品目は、保存し直しても作り直さない', async () => {
+        await openFreshPage();
+        await dbPut('partners', [validPartner(), validPartner({ id: 'p-gone', partnerCode: 'P8002', name: '消える取引先' })]);
+        await dbPut('items', [{ id: 'i-gone', itemCode: 'I8001', name: '消える品目', taxRateType: 'standard', defaultUnitPrice: 100, unit: '式' }]);
+        await dbPut('documents', [validDoc()]);
+        await reload();
+        // 帳票
+        await clickSubTab('estimate');
+        await page.waitForSelector('.doc-card[data-id="d-sec"]');
+        await click('.doc-card[data-id="d-sec"] [data-action="doc-edit"]');
+        await page.waitForFunction(() => document.getElementById('doc-number').value === 'QT-2026-9001', { polling: 50 });
+        await dbDelete('documents', 'd-sec');
+        await resetToast();
+        await click('#btn-save-doc');
+        await waitToast(/この帳票は削除されています/);
+        await waitIdle();
+        expect((await dbAll('documents')).some(d => d.id === 'd-sec')).toBe(false);
+        await click('#btn-cancel-doc');
+        // 取引先
+        await clickTab('partners');
+        await page.waitForSelector('[data-action="partner-edit"][data-id="p-gone"]');
+        await click('[data-action="partner-edit"][data-id="p-gone"]');
+        await page.waitForFunction(() => document.getElementById('partner-form-overlay').style.display === 'flex', { polling: 50 });
+        await waitIdle();
+        await dbDelete('partners', 'p-gone');
+        await resetToast();
+        await click('#btn-save-partner');
+        await waitToast(/この取引先は削除されています/);
+        await waitIdle();
+        expect((await dbAll('partners')).some(x => x.id === 'p-gone')).toBe(false);
+        await click('#btn-close-partner-form');
+        // 品目
+        await clickTab('items');
+        await page.waitForSelector('[data-action="item-edit"][data-id="i-gone"]');
+        await click('[data-action="item-edit"][data-id="i-gone"]');
+        await page.waitForFunction(() => document.getElementById('item-form-overlay').style.display === 'flex', { polling: 50 });
+        await waitIdle();
+        await dbDelete('items', 'i-gone');
+        await resetToast();
+        await click('#btn-save-item');
+        await waitToast(/この品目は削除されています/);
+        await waitIdle();
+        expect((await dbAll('items')).some(x => x.id === 'i-gone')).toBe(false);
+    });
+
+    test('COV-006: JSON として読めないファイルは取り込まず、DB は変わらない', async () => {
+        await openFreshPage();
+        const before = await dbCounts();
+        await clickTab('settings');
+        await resetToast();
+        const file = path.join(TMP_DIR, `broken-${Date.now()}.json`);
+        fs.writeFileSync(file, '{"appName": "pado", "partners": [');
+        await (await page.$('#import-file')).uploadFile(file);
+        await waitToast(/インポートに失敗しました/);
+        expect(await toastText()).toMatch(/JSONファイルの形式が不正です/);
+        expect(await dbCounts()).toEqual(before);
+        // 同じファイルを選び直せるよう、ファイルの欄は空に戻っている
+        expect(await page.$eval('#import-file', el => el.value)).toBe('');
+    });
+
+    test('COV-007: 既存と同じ品目コードの品目も取り込め、コードは振り直されて重ならない', async () => {
+        await openFreshPage();
+        const existing = (await dbAll('items'))[0];
+        expect(existing).toBeTruthy();
+        const msg = await importJson({ appName: 'pado', items: [{ id: 'i-dup', itemCode: existing.itemCode, name: '同じコードの品目', taxRateType: 'standard' }] });
+        expect(msg).toMatch(/インポートが完了しました/);
+        const items = await dbAll('items');
+        const added = items.find(i => i.id === 'i-dup');
+        expect(added).toBeTruthy();
+        expect(added.itemCode).not.toBe(existing.itemCode);
+        const codes = items.map(i => i.itemCode);
+        expect(new Set(codes).size).toBe(codes.length);
+    });
+
+    test('COV-008: 領収書を金額に関わらない変更で保存し直すと、保存済みの印紙税額を保つ', async () => {
+        await openFreshPage();
+        await dbPut('partners', [validPartner()]);
+        // 保存済みの値は、今の計算（6万円 → 200円）と違う値にしておき、計算し直していないことを見分ける
+        await dbPut('documents', [validDoc({
+            id: 'd-stamp', docType: 'receipt', docNumber: 'RC-2026-9002', paymentMethod: 'cash', receiptOf: 'お品代',
+            lineItems: [{ id: 'l1', sortOrder: 1, name: '品代', description: '', quantity: 1, unit: '式', unitPrice: 60000, taxRateType: 'standard', amount: 60000 }],
+            taxSummary: { subtotal: 60000, taxDetails: [{ rateType: 'standard', rate: 0.1, taxableAmount: 60000, taxAmount: 6000 }], totalTax: 6000, total: 66000 },
+            revenueStampRequired: true, revenueStampAmount: 400
+        })]);
+        await reload();
+        await clickSubTab('receipt');
+        await page.waitForSelector('.doc-card[data-id="d-stamp"]');
+        await click('.doc-card[data-id="d-stamp"] [data-action="doc-edit"]');
+        await page.waitForFunction(() => document.getElementById('doc-number').value === 'RC-2026-9002', { polling: 50 });
+        await waitIdle();
+        await setValue('#doc-notes', '備考だけ変える');
+        expect(await saveDoc()).toMatch(/保存しました/);
+        const saved = (await dbAll('documents')).find(d => d.id === 'd-stamp');
+        expect(saved.notes).toBe('備考だけ変える');
+        expect(saved.revenueStampRequired).toBe(true);
+        expect(saved.revenueStampAmount).toBe(400);
+        expect(saved.taxSummary.total).toBe(66000);
+    });
+
+    test('COV-009: 明細の品名に登録済みの品目名を入れると、単価・単位・税区分・説明が入り金額が計算される', async () => {
+        await openFreshPage();
+        await dbPut('items', [{ id: 'i-auto', itemCode: 'I8101', name: '自動入力の品目', taxRateType: 'reduced', defaultUnitPrice: 1234, unit: '個', description: '説明つき' }]);
+        await reload();
+        await openNewDoc('estimate', { name: '自動入力の品目', qty: '2', price: '1' });
+        await waitIdle();
+        const row = await page.$eval('#line-items-body tr:first-child', tr => ({
+            price: tr.querySelector('.line-price').value,
+            unit: tr.querySelector('.line-unit').value,
+            tax: tr.querySelector('.line-tax').value,
+            desc: tr.querySelector('.line-desc').value,
+            amount: tr.querySelector('.line-amount').textContent
+        }));
+        expect(row).toEqual({ price: '1234', unit: '個', tax: 'reduced', desc: '説明つき', amount: '¥2,468' });
+    });
+
+    test('COV-010: 設定の保存で、誤った登録番号・税率は保存せずに理由を示す', async () => {
+        await openFreshPage();
+        await clickTab('settings');
+        await page.waitForFunction(() => document.getElementById('setting-company-name').value !== '', { polling: 100 });
+        const companyBefore = await settingOf('company_info');
+        const taxBefore = await settingOf('tax_settings');
+        await setValue('#setting-invoice-reg-number', 'T123');
+        await resetToast();
+        await click('#btn-save-company');
+        await waitToast(/./);
+        expect(await toastText()).not.toMatch(/保存しました/);
+        await setValue('#setting-standard-rate', '101');
+        await resetToast();
+        await click('#btn-save-tax');
+        await waitToast(/税率は0〜100の整数で入力してください/);
+        await waitIdle();
+        expect(await settingOf('company_info')).toEqual(companyBefore);
+        expect(await settingOf('tax_settings')).toEqual(taxBefore);
+    });
+
+    test('COV-011: 書き出し・全削除・一覧の操作が途中で失敗したら、エラーを示してデータを変えない', async () => {
+        await openFreshPage();
+        const before = await dbCounts();
+        await clickTab('settings');
+        // 書き出しの読み出しを失敗させる（アプリの関数を一時的に差し替える）
+        await page.evaluate(() => {
+            window.__origGetAll = getAllFromStore;
+            getAllFromStore = () => Promise.reject(new Error('読み出しの失敗（テスト）'));
+        });
+        await resetToast();
+        await click('#btn-export');
+        await waitToast(/エクスポート中にエラーが発生しました: 読み出しの失敗（テスト）/);
+        await page.evaluate(() => { getAllFromStore = window.__origGetAll; });
+        // 全削除の書き込みを失敗させる
+        await page.evaluate(() => {
+            window.__origTx = runWriteTx;
+            runWriteTx = () => Promise.reject(new Error('書き込みの失敗（テスト）'));
+        });
+        await resetToast();
+        await click('#btn-delete-all');
+        await confirmOk();
+        await waitToast(/削除中にエラーが発生しました: 書き込みの失敗（テスト）/);
+        await page.evaluate(() => { runWriteTx = window.__origTx; });
+        await waitIdle();
+        expect(await dbCounts()).toEqual(before);
+        // 一覧のボタンの処理が失敗したときも、黙らずにエラーを示す
+        await page.evaluate(() => {
+            window.__origEdit = editPartner;
+            editPartner = () => Promise.reject(new Error('開けない（テスト）'));
+        });
+        await clickTab('partners');
+        await page.waitForSelector('[data-action="partner-edit"]');
+        await resetToast();
+        await click('[data-action="partner-edit"]');
+        await waitToast(/操作中にエラーが発生しました: 開けない（テスト）/);
+        await page.evaluate(() => { editPartner = window.__origEdit; });
+    });
 });

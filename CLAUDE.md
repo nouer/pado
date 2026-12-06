@@ -39,7 +39,8 @@ bash scripts/build.sh
 # 強制リビルド
 bash scripts/rebuild.sh
 
-# 全テスト（ビルド→ユニット＋E2E→ユースケース。段ごとに期限 TEST_TIMEOUT_SEC、既定900秒）。CI も同じ
+# 全テスト（ビルド→ユニット＋E2E→ユースケース→script.js のカバレッジ。段ごとに期限 TEST_TIMEOUT_SEC、既定900秒）。CI も同じ
+# E2E での script.js の行の到達率が E2E_COVERAGE_MIN（既定93%）を下回ると失敗する
 bash scripts/test.sh
 
 # 個別に（Docker内で実行）
