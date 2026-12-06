@@ -9,6 +9,8 @@
 const puppeteer = require('puppeteer');
 const fs = require('fs');
 const http = require('http');
+// script.js のどこまでが動いたかを記録する（scripts/test.sh の最後に集計する）
+const coverage = require('../tools/e2e_coverage');
 
 describe('Usecase E2E Test: Pado App', () => {
     let browser;
@@ -52,6 +54,7 @@ describe('Usecase E2E Test: Pado App', () => {
             ]
         });
         page = await browser.newPage();
+        await coverage.start(page);
         await page.setViewport({ width: 1280, height: 800 });
 
         // Docker ヘッドレス Chrome では page.click() のマウスイベントが
@@ -109,6 +112,7 @@ describe('Usecase E2E Test: Pado App', () => {
     }, 300000);
 
     afterAll(async () => {
+        await coverage.save(page, 'usecases');
         if (browser) await browser.close();
     });
 

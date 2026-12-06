@@ -22,6 +22,18 @@ docker compose run --rm pado-test npm run test:usecases  # ユースケース
 
 E2E の Chrome は `--unsafely-treat-insecure-origin-as-secure=http://pado-app` で起動し、Service Worker と `crypto.subtle`（お知らせの比較）を検証環境でも動かす。`window.open` は `evaluateOnNewDocument` で止め、別タブを残さない。1件の期限は120秒。
 
+#### script.js のカバレッジ（E2E）
+
+`e2e.test.js`・`security.e2e.test.js`・`usecases.e2e.test.js` のページで puppeteer の `page.coverage` を取り、`tools/e2e_coverage.js` が script.js の行の到達率と、動いていない関数の一覧を出す（`scripts/test.sh` の最後の段）。記録は docker compose の名前付きボリューム `e2e_coverage` に置き、段をまたいで集める。到達率が `E2E_COVERAGE_MIN` を下回ると失敗にする。到達していない行まで見るときは `docker compose run --rm --no-deps -e E2E_COVERAGE_VERBOSE=1 pado-test node tools/e2e_coverage.js report`。
+
+数え方は近似で、空行・コメント・括弧だけの行は数えない。同じページで2回目以降に読み込んだ script.js は、V8 のキャッシュから戻った関数がブロック単位の情報を持たないため、その関数は頭の行だけを到達とし、少なめに数える。
+
+| 時点 | 行の到達率 |
+|---|---|
+| 足した後 | 94.8%（1897 / 2001 行） |
+
+残っている主なものは、更新の確認と適用（`checkForUpdate`・`applyUpdate`・更新バナー）、起動時の DB の初期化の失敗、スクロールトップのボタン。
+
 #### 待ち方
 
 E2E は固定の時間を待たない。画面の状態・トーストの文言・DB の中身・アプリが残す目印のどれかを、期限つきで待つ。アプリの目印は次の2つである。

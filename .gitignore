@@ -4,3 +4,4 @@ test-results/
 *.log
 .DS_Store
 .env
+coverage-e2e/

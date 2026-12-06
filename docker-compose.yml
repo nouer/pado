@@ -40,9 +40,14 @@ services:
       - ./local_app:/app/local_app
       - ./tools:/app/tools
       - ./docs:/app/docs
+      # E2E の間の script.js の到達の記録。段（docker compose run）をまたいで残し、最後に集計する
+      - e2e_coverage:/app/coverage-e2e
     depends_on:
       pado-app:
         condition: service_healthy
+
+volumes:
+  e2e_coverage:
 
 networks:
   pado_net:

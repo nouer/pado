@@ -10,6 +10,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+// script.js のどこまでが動いたかを記録する（scripts/test.sh の最後に集計する）
+const coverage = require('../tools/e2e_coverage');
 
 const BASE_URL = `http://${process.env.E2E_APP_HOST || 'pado-app'}:80`;
 const VERCEL_JSON = JSON.parse(fs.readFileSync(path.join(__dirname, 'vercel.json'), 'utf-8'));
@@ -67,6 +69,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
 
     afterEach(async () => {
         // 閉じるときの失敗（ブラウザ側で既に破棄済みなど）で次のテストを落とさない
+        await coverage.save(page, 'security');
         if (context) await context.close().catch(e => console.warn('context.close:', e.message));
         context = null;
     });
@@ -85,6 +88,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
             // 待つ相手はブラウザ内部の後始末で、ページから見える条件が無い
             .catch(async () => { await sleep(500); return browser.createIncognitoBrowserContext(); });
         page = await context.newPage();
+        await coverage.start(page);
         page.setDefaultTimeout(20000);
         await page.setViewport({ width: 1280, height: 900 });
         pageErrors = [];

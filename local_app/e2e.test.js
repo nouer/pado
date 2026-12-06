@@ -10,6 +10,8 @@
 const puppeteer = require('puppeteer');
 const fs = require('fs');
 const http = require('http');
+// script.js のどこまでが動いたかを記録する（scripts/test.sh の最後に集計する）
+const coverage = require('../tools/e2e_coverage');
 
 describe('E2E Test: Pado App', () => {
     let browser;
@@ -60,6 +62,7 @@ describe('E2E Test: Pado App', () => {
             ]
         });
         page = await browser.newPage();
+        await coverage.start(page);
         await page.setViewport({ width: 1280, height: 800 });
         // お知らせ・印刷の別タブを開かない（アプリの関数は差し替えず、ブラウザの window.open だけを止める）
         await page.evaluateOnNewDocument(() => {
@@ -106,6 +109,7 @@ describe('E2E Test: Pado App', () => {
     }, 120000);
 
     afterAll(async () => {
+        await coverage.save(page, 'e2e');
         if (browser) await browser.close();
     });
 
