@@ -2626,11 +2626,12 @@ async function registerServiceWorker() {
         swRegistration.addEventListener('updatefound', () => {
             const newWorker = swRegistration.installing;
             if (!newWorker) return;
-            newWorker.onstatechange = () => {
+            // onstatechange に代入しない（checkForUpdate も同じ worker の状態を見るので、代入だと上書きし合う）
+            newWorker.addEventListener('statechange', () => {
                 if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
                     showUpdateBanner();
                 }
-            };
+            });
             // フォールバック: ハンドラ設定前にinstalledに遷移していた場合
             if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
                 showUpdateBanner();
@@ -2686,11 +2687,12 @@ async function checkForUpdate() {
         if (swRegistration.installing) {
             const installingWorker = swRegistration.installing;
             await new Promise((resolve) => {
-                installingWorker.onstatechange = function() {
-                    if (this.state === 'installed' || this.state === 'redundant') {
+                // 代入でなく addEventListener にする。updatefound の処理が同じ worker に付けるものを消さない／消されない
+                installingWorker.addEventListener('statechange', () => {
+                    if (installingWorker.state === 'installed' || installingWorker.state === 'redundant') {
                         resolve();
                     }
-                };
+                });
                 // フォールバック: ハンドラ設定前に状態遷移が完了していた場合
                 if (installingWorker.state === 'installed' || installingWorker.state === 'redundant') {
                     resolve();
@@ -2822,6 +2824,9 @@ function initActionDelegation() {
 async function initApp() {
     performance.mark('app-init-start');
 
+    // DB を開けなかったときのエラーを閉じられるよう、トーストの閉じるボタンは先に用意する
+    try { initToast(); } catch (e) { console.warn('[Pado] init skip:', 'initToast', e); }
+
     // Phase 0: DB初期化（全処理の前提）
     try {
         db = await openDB();
@@ -2832,7 +2837,7 @@ async function initApp() {
 
     // 同期的UI初期化（DB不要）— 個別init失敗がアプリ全体を停止させないようtry-catchでラップ
     const initFns = [
-        initToast, initTabs, initSettingsEvents, initPartnerEvents,
+        initTabs, initSettingsEvents, initPartnerEvents,
         initPartnerDetailEvents, initItemEvents, initItemDetailEvents,
         initDocListEvents, initDocEditorEvents, initDocDetailEvents,
         initConfirmDialog, initScrollTop, initVersionInfo, initUpdateBanner,

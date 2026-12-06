@@ -39,6 +39,7 @@
 | 初期状態 | `display: none` |
 | 表示条件 | Service Worker が新バージョンを検知した場合 |
 | ボタン | 「今すぐ更新」→ SKIP_WAITING メッセージ送信 + リロード |
+| 待機中の版の監視 | 新しい worker の状態は `addEventListener('statechange')` で見る。`onstatechange` に代入すると、起動時の `updatefound` の処理と「更新を確認」（`checkForUpdate`）が同じ worker の処理を上書きし合い、「確認中...」のまま止まる |
 
 ---
 
@@ -407,10 +408,11 @@
 `DOMContentLoaded` 時に `initApp()` を実行する。起動速度を最適化するため、以下の3フェーズ設計を採用する。
 
 **Phase 0: DB初期化**
-- `openDB()` でIndexedDBを開く（全処理の前提）
+- 先に `initToast()`（トーストの閉じるボタン）だけを登録する
+- `openDB()` でIndexedDBを開く（全処理の前提）。開けなければ「データベースの初期化に失敗しました: 理由」をエラーのトーストで示して起動を止める（トーストは閉じるボタンで閉じられる）
 
 **同期的UI初期化（DB不要）**
-- `initToast()`, `initTabs()`, `initSettingsEvents()` 等のイベントリスナー登録
+- `initTabs()`, `initSettingsEvents()` 等のイベントリスナー登録
 - DOM操作のみでDB読み出しを行わない
 
 **Phase 1: 並列DB読み出し**
