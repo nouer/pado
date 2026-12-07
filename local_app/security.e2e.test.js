@@ -946,7 +946,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect((await dbAll('documents')).length).toBe(before);
     });
 
-    test('BUG-025: 年度を含めない帳票番号が1000件を超えていても、翌年度の新規保存が終わり番号は重ならない', async () => {
+    test('BUG-025: 以前の版の「年度なし」の帳票番号が1000件を超えていても、翌年度の新規保存が終わり番号は年度つきで重ならない', async () => {
         await openFreshPage();
         await dbPut('app_settings', [{ id: 'number_format', value: { invoice: { prefix: 'INV', separator: '-', includeYear: false, digits: 4 } } }]);
         await dbPut('partners', [validPartner()]);
@@ -962,7 +962,9 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await page.evaluate(() => { document.getElementById('doc-issue-date').value = '2026-05-01'; });
         expect(await saveDoc()).toBe('保存しました');
         const created = (await docsOf('invoice')).find(d => (d.lineItems || [])[0]?.name === '翌年度の最初');
-        expect(created.docNumber).toBe('INV-1002');
+        // 帳票番号は必ず年度を含める（2026-12-07 依頼者の決定）。既存の番号は書き換えない
+        expect(created.docNumber).toMatch(/^INV-2026-\d{4}$/);
+        expect((await dbAll('documents')).find(d => d.id === 'd-old-1001').docNumber).toBe('INV-1001');
         const numbers = (await dbAll('documents')).map(d => d.docNumber);
         expect(new Set(numbers).size).toBe(numbers.length);
     });
@@ -1033,20 +1035,19 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await page.waitForSelector('#number-format-settings input[data-type="estimate"][data-field="prefix"]');
         await setValue('#number-format-settings input[data-type="estimate"][data-field="prefix"]', 'MT');
         await setValue('#number-format-settings select[data-type="estimate"][data-field="separator"]', '_');
-        await setValue('#number-format-settings input[data-type="estimate"][data-field="includeYear"]', false);
         await setValue('#number-format-settings input[data-type="estimate"][data-field="digits"]', '3');
-        expect(await page.$eval('.number-format-preview[data-type="estimate"]', el => el.textContent)).toBe('例: MT_001');
+        expect(await page.$eval('.number-format-preview[data-type="estimate"]', el => el.textContent)).toBe(`例: MT_${new Date().getFullYear()}_001`);
         await resetToast();
         await click('#btn-save-number-format');
         await waitToast(/帳票番号設定を保存しました/);
-        expect((await settingOf('number_format')).estimate).toEqual({ prefix: 'MT', separator: '_', includeYear: false, digits: 3 });
+        expect((await settingOf('number_format')).estimate).toEqual({ prefix: 'MT', separator: '_', digits: 3 });
         await reload();
         await clickTab('settings');
         await page.waitForFunction(() => document.querySelector('#number-format-settings input[data-type="estimate"][data-field="prefix"]')?.value === 'MT', { polling: 50 });
         await openNewDoc('estimate', { name: '番号の形式' });
         expect(await saveDoc()).toBe('保存しました');
         const doc = (await docsOf('estimate')).find(d => (d.lineItems || [])[0]?.name === '番号の形式');
-        expect(doc.docNumber).toBe('MT_001');
+        expect(doc.docNumber).toMatch(/^MT_\d{4}_001$/);
     });
 
     test('COV-002: 帳票の詳細から「編集」でエディタが開き、「印刷」でその帳票を印刷する', async () => {

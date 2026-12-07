@@ -2091,37 +2091,11 @@ describe('E2E Test: Pado App', () => {
     // ============================================================
     // E2E-SET-007: 年度トグルOFF
     // ============================================================
-    test('E2E-SET-007: 帳票番号の年度トグルをOFFにできる', async () => {
+    test('E2E-SET-007: 帳票番号の設定に「年度を含めない」切り替えは無い（必ず年度を含める）', async () => {
         await clickTab('[data-tab="settings"]');
-
-        // 番号形式の欄も loadSettings が描き直すので、押すたびに探し直す
-        const yearSelector = 'input[data-type="invoice"][data-field="includeYear"]';
-        await page.waitForSelector(yearSelector, { timeout: 5000 });   // 番号形式の欄を描き終えるまで待つ
-        const savedIncludeYear = () => page.evaluate(async () => {
-            const nf = await loadNumberFormat();
-            return nf.invoice ? nf.invoice.includeYear !== false : true;
-        });
-        const originalChecked = await page.$eval(yearSelector, el => el.checked);
-
-        try {
-            // トグルOFFにして保存し、設定に入ったことを確かめる
-            if (originalChecked) await clickInList(yearSelector);
-            await page.click('#btn-save-number-format');
-            await page.waitForFunction(async () => {
-                const nf = await loadNumberFormat();
-                return !!nf.invoice && nf.invoice.includeYear === false;
-            }, { timeout: 5000, polling: 100 });
-            expect(await savedIncludeYear()).toBe(false);
-        } finally {
-            // 元に戻す（次のテストへ状態を残さない）
-            if (originalChecked) {
-                await page.waitForSelector(yearSelector, { timeout: 5000 });
-                if (!(await page.$eval(yearSelector, el => el.checked))) await clickInList(yearSelector);
-                await page.click('#btn-save-number-format');
-                await page.waitForFunction(async () => (await loadNumberFormat()).invoice?.includeYear !== false,
-                    { timeout: 5000, polling: 100 });
-            }
-        }
+        await page.waitForSelector('input[data-type="invoice"][data-field="prefix"]', { timeout: 5000 });
+        expect(await page.$$eval('#number-format-settings [data-field="includeYear"]', els => els.length)).toBe(0);
+        expect(await page.$eval('.number-format-preview[data-type="invoice"]', el => el.textContent)).toMatch(/\d{4}/);
     });
 
     // ============================================================

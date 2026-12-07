@@ -188,9 +188,11 @@ function getFiscalYear(dateStr, startMonth) {
 const MAX_DOC_SEQUENCE = 99999999;
 
 /**
- * 帳票番号のうち連番より前の部分（接頭辞・区切り・年度）を返す
+ * 帳票番号のうち連番より前の部分（接頭辞・区切り・年度）を返す。
+ * 帳票番号は必ず年度を含める（2026-12-07 依頼者の決定）。以前の版で保存した設定の
+ * includeYear: false は読み捨てる（既存の「年度なし」の番号は書き換えない）
  * @param {string} docType - 帳票種別
- * @param {Object} format - {prefix, separator, includeYear}
+ * @param {Object} format - {prefix, separator}
  * @param {number} fiscalYear - 年度
  * @returns {string}
  */
@@ -198,15 +200,14 @@ function docNumberBase(docType, format, fiscalYear) {
     const prefix = (format && format.prefix) || DEFAULT_DOC_PREFIXES[docType] || 'DOC';
     // 区切り文字「なし」は空文字。|| だと '-' に戻ってしまう
     const sep = (format && typeof format.separator === 'string') ? format.separator : '-';
-    const includeYear = format ? format.includeYear !== false : true;
-    return includeYear ? `${prefix}${sep}${fiscalYear}${sep}` : `${prefix}${sep}`;
+    return `${prefix}${sep}${fiscalYear}${sep}`;
 }
 
 /**
  * 帳票番号を生成する
  * @param {string} docType - 帳票種別
  * @param {number} lastNumber - 現在の最終番号
- * @param {Object} format - {prefix, separator, includeYear, digits}
+ * @param {Object} format - {prefix, separator, digits}
  * @param {number} fiscalYear - 年度
  * @returns {Object} {docNumber, nextNumber}
  */
@@ -223,12 +224,13 @@ function generateDocNumber(docType, lastNumber, format, fiscalYear) {
 /**
  * 次に作る番号の元になる連番（この値の次が新しい番号）を、既存の番号を1回なめて求める。
  * 今の形式と同じ形（連番より前の部分が一致し、残りが数字だけ）の番号の最大値と、記録された
- * 連番の大きいほうを返す。年度を含めない形式では年度が替わっても番号の形が同じなので、
- * 前の年度の番号と重ならないよう、その最大値の次から振る。件数に依らず1回で決まる
+ * 連番の大きいほうを返す。取り込んだ帳票や、以前の版の「年度なし」の番号が新しい番号と
+ * 同じ文字列になる場合（区切りなしの INV20260001 など）も、その次から振るので重ならない。
+ * 件数に依らず1回で決まる
  * @param {number} lastNumber - doc_sequences に記録された連番
  * @param {Array<string>} existingDocNumbers - 既存の帳票番号
  * @param {string} docType - 帳票種別
- * @param {Object} format - {prefix, separator, includeYear}
+ * @param {Object} format - {prefix, separator}
  * @param {number} fiscalYear - 年度
  * @returns {number}
  */
@@ -1265,6 +1267,7 @@ if (typeof module !== 'undefined' && module.exports) {
         generatePartnerCode,
         MAX_DOC_SEQUENCE,
         nextDocSequenceNumber,
+        docNumberBase,
         generateItemCode,
         REVENUE_STAMP_TABLE,
         isRevenueStampRequired,

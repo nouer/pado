@@ -385,7 +385,6 @@ function renderNumberFormatSettings() {
             const prefix = (typeof fmt.prefix === 'string' && fmt.prefix) || DEFAULT_DOC_PREFIXES[type] || 'DOC';
             // 区切り文字「なし」は空文字（|| だと '-' に戻る）
             const sep = ['-', '_', ''].includes(fmt.separator) ? fmt.separator : '-';
-            const includeYear = fmt.includeYear !== false;
             const digits = normalizeDigits(fmt.digits);
 
             const div = document.createElement('div');
@@ -398,9 +397,6 @@ function renderNumberFormatSettings() {
                     <option value="_" ${sep === '_' ? 'selected' : ''}>_</option>
                     <option value="" ${sep === '' ? 'selected' : ''}>なし</option>
                 </select>
-                <label class="checkbox-label" style="width:auto">
-                    <input type="checkbox" data-type="${type}" data-field="includeYear" ${includeYear ? 'checked' : ''}> 年度
-                </label>
                 <input type="number" data-type="${type}" data-field="digits" value="${digits}" min="1" max="8" style="width:48px">
                 <span class="number-format-preview" data-type="${type}"></span>
             `;
@@ -422,16 +418,12 @@ function updateNumberPreview(type) {
     const container = document.getElementById('number-format-settings');
     const prefix = container.querySelector(`input[data-type="${type}"][data-field="prefix"]`).value;
     const sep = container.querySelector(`select[data-type="${type}"][data-field="separator"]`).value;
-    const includeYear = container.querySelector(`input[data-type="${type}"][data-field="includeYear"]`).checked;
     const digits = normalizeDigits(parseInt(container.querySelector(`input[data-type="${type}"][data-field="digits"]`).value));
     const preview = container.querySelector(`.number-format-preview[data-type="${type}"]`);
 
+    // 帳票番号は必ず年度を含める。例は今日の暦年で見せる
     const num = '1'.padStart(digits, '0');
-    if (includeYear) {
-        preview.textContent = `例: ${prefix}${sep}2026${sep}${num}`;
-    } else {
-        preview.textContent = `例: ${prefix}${sep}${num}`;
-    }
+    preview.textContent = `例: ${prefix}${sep}${new Date().getFullYear()}${sep}${num}`;
 }
 
 function initSettingsEvents() {
@@ -496,7 +488,6 @@ function initSettingsEvents() {
             nf[type] = {
                 prefix: container.querySelector(`input[data-type="${type}"][data-field="prefix"]`).value.trim(),
                 separator: container.querySelector(`select[data-type="${type}"][data-field="separator"]`).value,
-                includeYear: container.querySelector(`input[data-type="${type}"][data-field="includeYear"]`).checked,
                 digits: normalizeDigits(parseInt(container.querySelector(`input[data-type="${type}"][data-field="digits"]`).value))
             };
         });
@@ -1709,7 +1700,7 @@ async function insertDocumentWithNumber(doc, companyInfo) {
                 const seqReq = seqStore.get(seqKey);
                 seqReq.onsuccess = guard(() => {
                     const last = (seqReq.result && seqReq.result.lastNumber) || 0;
-                    // 取り込んだ帳票や前の年度の番号（年度を含めない形式では同じ形になる）と重ならないよう、
+                    // 取り込んだ帳票や、以前の版の「年度なし」の番号（区切りなしでは同じ形になりうる）と重ならないよう、
                     // 今の形式と同じ形の既存番号だけを docNumber の索引の範囲で読み、その最大値の次を1回で決める。
                     // 件数に依らず決まり、試し直しは無い
                     const base = docNumberBase(doc.docType, fmt, fiscalYear);

@@ -81,14 +81,14 @@
 ### 関数: `generateDocNumber(docType, lastNumber, format, fiscalYear)`
 
 ```
-入力: docType, lastNumber（これまでの最大の連番）, format { prefix, separator, includeYear, digits }, fiscalYear
+入力: docType, lastNumber（これまでの最大の連番）, format { prefix, separator, digits }, fiscalYear
 出力: { docNumber, nextNumber }
 
 1. prefix = format.prefix、無ければ種別の既定（QT・PO・INV・DN・SS・PS・RC など）
 2. sep = format.separator が文字列ならそのまま（空文字 = 区切りなし）、それ以外は '-'
 3. digits = normalizeDigits(format.digits)   // 1〜8 の整数。数でなければ 4
 4. nextNumber = lastNumber + 1。MAX_DOC_SEQUENCE（99,999,999）を超えるなら例外（番号を作らない）
-5. includeYear が false でなければ `${prefix}${sep}${fiscalYear}${sep}${連番}`、false なら `${prefix}${sep}${連番}`
+5. `${prefix}${sep}${fiscalYear}${sep}${連番}`（帳票番号は必ず年度を含める。以前の版で保存した設定の `includeYear: false` は読み捨てる）
 ```
 
 ### 年度 (`getFiscalYear`)
@@ -106,7 +106,9 @@
 
 既存の番号の最大値の次を1回で決めるので、既存の件数に依らず保存できる。試し直しは無い。
 
-`includeYear` を false にしている種別では、年度が変わっても同じ形の番号になる。新しい年度の連番は 0 から始まるが、3 で前年度の番号も数えるため、連番が続きから振られて重ならない（例: 前年度に `INV-0001`〜`INV-1001` があれば、翌年度の最初は `INV-1002`）。
+帳票番号は必ず年度を含める（2026-12-07 依頼者の決定）。年度ごとに連番は 1 から始まる（例: 期首4月なら 2026-03-31 発行は `INV-2025-0001`、2026-04-01 発行は `INV-2026-0001`）。
+
+以前の版で「年度を含めない」設定のまま作った番号（`INV-0001` など）は書き換えない。その年度の連番の記録（`doc_sequences`）は年度ごとに持っていたので、同じ年度の新しい番号はその続きから振る（例: 2025 年度に `INV-0003` まで作っていれば、2025 年度の次は `INV-2025-0004`）。新しい番号は年度を含むので、区切りがあれば形が違い重ならない。区切りなしでは、年度なしの連番が `INV20260001` のように新しい番号と同じ文字列になりうるが、2・3 で同じ形の既存番号として数えるので、その次（`INV20260002`）から振り、重ならない。
 
 ### 連番の作り直し (`rebuildDocSequences`)
 
