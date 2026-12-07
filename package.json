@@ -5,7 +5,7 @@
   "main": "local_app/script.js",
   "scripts": {
     "test": "jest --coverage --forceExit",
-    "test:usecases": "jest --config='{\"testEnvironment\":\"node\",\"testMatch\":[\"**/usecases.e2e.test.js\"]}' --forceExit --runInBand"
+    "test:usecases": "jest --config='{\"testEnvironment\":\"node\",\"roots\":[\"<rootDir>/local_app\"],\"testMatch\":[\"**/usecases.e2e.test.js\"]}' --forceExit --runInBand"
   },
   "jest": {
     "testEnvironment": "jsdom",
@@ -16,13 +16,15 @@
       {
         "displayName": "unit",
         "testEnvironment": "jsdom",
+        "roots": ["<rootDir>/local_app"],
         "testMatch": ["**/pado.calc.test.js"],
-        "testPathIgnorePatterns": ["local_app/e2e.test.js", "local_app/security.e2e.test.js", "local_app/decisions.e2e.test.js"]
+        "testPathIgnorePatterns": ["local_app/e2e.test.js", "local_app/security.e2e.test.js", "local_app/decisions.e2e.test.js", "local_app/update.e2e.test.js"]
       },
       {
         "displayName": "e2e",
         "testEnvironment": "node",
-        "testMatch": ["**/e2e.test.js", "**/security.e2e.test.js", "**/decisions.e2e.test.js"],
+        "roots": ["<rootDir>/local_app"],
+        "testMatch": ["**/e2e.test.js", "**/security.e2e.test.js", "**/decisions.e2e.test.js", "**/update.e2e.test.js"],
         "coveragePathIgnorePatterns": ["/node_modules/", "/tools/"]
       }
     ]
@@ -30,6 +32,8 @@
   "devDependencies": {
     "jest": "^29.7.0",
     "jest-environment-jsdom": "^29.7.0",
+    "pixelmatch": "^5.3.0",
+    "pngjs": "^7.0.0",
     "puppeteer": "^21.5.0"
   }
 }

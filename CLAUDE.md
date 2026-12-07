@@ -13,6 +13,8 @@ local_app/
 ├── e2e.test.js         # E2Eテスト
 ├── security.e2e.test.js # セキュリティ・不具合修正のE2E（テストごとに新しいコンテキスト）
 ├── usecases.e2e.test.js # ユースケースE2Eテスト
+├── decisions.e2e.test.js # 依頼者の決定（帳票番号・印紙の直し・DB のやり直し・更新の確認・トースト）の E2E
+├── update.e2e.test.js  # 古い版を入れた端末が新しい版に移る流れの E2E（以前の版は scripts/prepare_old_versions.sh が git から取り出す）
 ├── sw.js               # Service Worker（PWAキャッシュ）
 ├── version.js          # ビルドバージョン・日時（自動生成）
 ├── style.css           # スタイル
@@ -42,6 +44,10 @@ bash scripts/rebuild.sh
 # 全テスト（ビルド→ユニット＋E2E→ユースケース→script.js のカバレッジ。段ごとに期限 TEST_TIMEOUT_SEC、既定900秒）。CI も同じ
 # E2E での script.js の行の到達率が E2E_COVERAGE_MIN（既定93%）を下回ると失敗する
 bash scripts/test.sh
+
+# 配信ファイル（local_app のテスト以外）を変えたら、同じコミットで版を更新する（sw.js の CACHE_NAME は中身の印）。
+# 上げ忘れると test.sh の最初の段「Service Worker の版」で止まる。上げ忘れたまま配ると、入れた端末は古い版を出し続ける
+bash scripts/generate_version.sh
 
 # 個別に（Docker内で実行）
 docker compose run --rm pado-test npm test               # ユニット＋E2E

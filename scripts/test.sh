@@ -29,11 +29,15 @@ step() {
   echo "=== ${name}: $(( $(date +%s) - started )) 秒 ==="
 }
 
+# 配信ファイルを変えたのに sw.js の版（CACHE_NAME）を上げ忘れていないか。上げ忘れると、入れた端末は古い版を出し続ける
+step "Service Worker の版" node tools/check_sw_version.js check
+# アップデートの E2E（update.e2e.test.js）が配る以前の版を git から取り出す
+step "以前の版の取り出し" bash scripts/prepare_old_versions.sh
 step "テスト用コンテナのビルド" docker compose build pado-test pado-app
 # Chrome for Testing の版は Dockerfile.test で固定している。どの版で回したかをログに残す
 step "ブラウザの版" docker compose run --rm --no-deps pado-test sh -c '"$PUPPETEER_EXECUTABLE_PATH" --version; node --version'
 step "E2E のカバレッジの記録を消す" docker compose run --rm --no-deps pado-test node tools/e2e_coverage.js reset
-# ユニット（pado.calc.test.js）＋ E2E（e2e.test.js・security.e2e.test.js）
+# ユニット（pado.calc.test.js）＋ E2E（e2e.test.js・security.e2e.test.js・decisions.e2e.test.js・update.e2e.test.js）
 step "ユニット＋E2E" docker compose run --rm pado-test npm test
 # ユースケース（usecases.e2e.test.js）。状態を共有して順に流すので別に回す
 step "ユースケース" docker compose run --rm pado-test npm run test:usecases

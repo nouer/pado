@@ -3,7 +3,7 @@
  * アセットキャッシュによる完全オフライン対応
  */
 
-const CACHE_NAME = 'pado-v1.0.0-8033c43acf63';
+const CACHE_NAME = 'pado-v1.0.0-60d84a89e76d';
 
 const PRECACHE_ASSETS = [
     '/',

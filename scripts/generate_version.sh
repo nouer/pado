@@ -29,8 +29,10 @@ window.APP_INFO = {
 };
 EOF
 
-# Service Worker の CACHE_NAME をバージョン+ビルドハッシュで更新
-BUILD_HASH=$(date +%s)
-CACHE_NAME="pado-v${VERSION}-${BUILD_HASH}"
+# Service Worker の CACHE_NAME を、バージョン＋配信ファイルの中身の印で更新する。
+# 中身が変われば必ず変わる（sw.js が変わらないと、入れた端末は古い版を出し続ける）。
+# scripts/test.sh の「Service Worker の版」の段が、この印と中身が合っているかを確かめる
+CONTENT_HASH=$(node tools/check_sw_version.js hash)
+CACHE_NAME="pado-v${VERSION}-${CONTENT_HASH}"
 sed -i "s|const CACHE_NAME = 'pado-[^']*'|const CACHE_NAME = '${CACHE_NAME}'|" local_app/sw.js
 echo "Updated sw.js CACHE_NAME: ${CACHE_NAME}"

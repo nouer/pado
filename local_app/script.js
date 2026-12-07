@@ -2683,6 +2683,16 @@ async function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
 
     try {
+        // ほかのタブで新しい版に切り替わったとき、このタブは古い版の画面のまま動き続ける。
+        // バナーを閉じていても出し直して知らせる（押すと再読み込みして新しい版になる）。
+        // 最初の導入（受け持つ worker が無かったタブが受け持たれた1回目）と、このタブで切り替えた（applyUpdate）ときは出さない。
+        // 最初に入れたタブでも、受け持たれた後にほかのタブが更新すれば知らせる
+        let controlled = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (controlled && !applyingUpdate) showUpdateBanner();
+            controlled = true;
+        });
+
         swRegistration = await navigator.serviceWorker.register('/sw.js');
 
         // 起動時チェック: 前回の訪問でwaitingのまま残ったSWがないか確認
@@ -2819,10 +2829,14 @@ function hideUpdateBanner() {
     if (banner) banner.style.display = 'none';
 }
 
+// このタブで新しい版へ切り替えている途中か（controllerchange で自分のバナーを出さない）
+let applyingUpdate = false;
+
 function applyUpdate() {
     if (!('serviceWorker' in navigator)) { location.reload(); return; }
     navigator.serviceWorker.getRegistration().then(reg => {
         if (reg && reg.waiting) {
+            applyingUpdate = true;
             navigator.serviceWorker.addEventListener('controllerchange', () => {
                 window.location.reload();
             });

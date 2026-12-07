@@ -40,6 +40,8 @@ services:
       - ./local_app:/app/local_app
       - ./tools:/app/tools
       - ./docs:/app/docs
+      # アップデートの E2E が配る以前の版（scripts/prepare_old_versions.sh が git から取り出す）
+      - ./.e2e-versions:/app/e2e-versions:ro
       # E2E の間の script.js の到達の記録。段（docker compose run）をまたいで残し、最後に集計する
       - e2e_coverage:/app/coverage-e2e
     depends_on:
