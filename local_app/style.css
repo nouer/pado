@@ -386,6 +386,11 @@ a.btn { text-decoration: none; }
     from { opacity: 0; transform: translateX(-50%) translateY(-12px); }
     to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
+.toast-action {
+    display: block;
+    margin-top: 8px;
+}
+.toast-action[hidden] { display: none; }
 .toast.clickable { cursor: pointer; }
 .toast.clickable:hover { filter: brightness(0.95); }
 

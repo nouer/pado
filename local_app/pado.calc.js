@@ -388,6 +388,22 @@ function getRevenueStampAmount(taxExclusiveAmount, paymentMethod) {
     return 200000;
 }
 
+/**
+ * 以前に保存したクレジットカード払いの領収書で、印紙の欄（要否・税額）が残っているものを、
+ * 今の規則（クレジットカード払いは印紙が要らない）どおりに直した写しを返す。
+ * 金額など他の値は変えない。直す必要が無ければ null（2026-12-07 依頼者の決定）
+ * @param {Object} doc - 帳票
+ * @returns {Object|null}
+ */
+function fixCreditCardReceiptStamp(doc) {
+    if (!doc || doc.docType !== 'receipt' || doc.paymentMethod !== 'credit_card') return null;
+    const hasRequired = Object.prototype.hasOwnProperty.call(doc, 'revenueStampRequired');
+    const hasAmount = Object.prototype.hasOwnProperty.call(doc, 'revenueStampAmount');
+    if (!hasRequired && !hasAmount) return null;
+    if (doc.revenueStampRequired === false && doc.revenueStampAmount === 0) return null;
+    return { ...doc, revenueStampRequired: false, revenueStampAmount: 0 };
+}
+
 // ============================================================
 // 3-4. バリデーション
 // ============================================================
@@ -1272,6 +1288,7 @@ if (typeof module !== 'undefined' && module.exports) {
         REVENUE_STAMP_TABLE,
         isRevenueStampRequired,
         getRevenueStampAmount,
+        fixCreditCardReceiptStamp,
         validateItem,
         validatePartner,
         validateInvoiceRegNumber,

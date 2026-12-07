@@ -60,8 +60,9 @@ function createHarness({ label }) {
      * @param {{width:number,height:number}} [opts.viewport]
      * @param {Function} [opts.beforeLoad] - page を受け取り、goto の前に呼ぶ
      * @param {boolean} [opts.waitApp] - 起動の完了（body[data-app-ready]）を待つか
+     * @param {boolean} [opts.allowNotify] - お知らせ（notify.html）を止めない
      */
-    h.openFreshPage = async ({ url = BASE_URL, viewport = { width: 1280, height: 900 }, beforeLoad, waitApp = true } = {}) => {
+    h.openFreshPage = async ({ url = BASE_URL, viewport = { width: 1280, height: 900 }, beforeLoad, waitApp = true, allowNotify = false } = {}) => {
         h.context = await h.browser.createIncognitoBrowserContext();
         const page = await h.context.newPage();
         h.page = page;
@@ -76,11 +77,13 @@ function createHarness({ label }) {
             if (/Content Security Policy|Refused to (execute|load|apply)/i.test(text)) h.cspViolations.push(text);
         });
         page.on('dialog', d => d.dismiss());
-        await page.setRequestInterception(true);
-        page.on('request', req => {
-            if (new URL(req.url()).pathname === '/notify.html') req.abort();
-            else req.continue();
-        });
+        if (!allowNotify) {
+            await page.setRequestInterception(true);
+            page.on('request', req => {
+                if (new URL(req.url()).pathname === '/notify.html') req.abort();
+                else req.continue();
+            });
+        }
         await page.evaluateOnNewDocument(() => {
             window.__csp = [];
             document.addEventListener('securitypolicyviolation', e => {
@@ -201,6 +204,67 @@ function createHarness({ label }) {
     return h;
 }
 
+/**
+ * minMs 以上の setTimeout をページの時計から外し、window.__clock.advance(ms) で進めたときだけ動かす。
+ * 短いタイマー（描画・trackPending の 0ms など）は本物のまま動かす。固定の時間を待たずに「n 秒後」を作る。
+ * window.__clock.held() で、止めているタイマーの長さの一覧（登録順）を返す
+ */
+function installManualClock(page, { minMs = 1000 } = {}) {
+    return page.evaluateOnNewDocument((min) => {
+        const realSet = window.setTimeout.bind(window);
+        const realClear = window.clearTimeout.bind(window);
+        const held = new Map();
+        let now = 0;
+        let seq = 0;
+        window.setTimeout = function (fn, ms, ...args) {
+            if (typeof fn !== 'function' || !(Number(ms) >= min)) return realSet(fn, ms, ...args);
+            const id = 1e9 + (++seq);
+            held.set(id, { due: now + Number(ms), ms: Number(ms), fn, args });
+            return id;
+        };
+        window.clearTimeout = function (id) {
+            if (held.has(id)) held.delete(id);
+            else realClear(id);
+        };
+        window.__clock = {
+            held: () => [...held.values()].map(t => t.ms),
+            advance(ms) {
+                const until = now + ms;
+                for (;;) {
+                    const next = [...held.entries()].filter(([, t]) => t.due <= until).sort((a, b) => a[1].due - b[1].due)[0];
+                    if (!next) break;
+                    held.delete(next[0]);
+                    now = next[1].due;
+                    next[1].fn(...next[1].args);
+                }
+                now = until;
+            }
+        };
+    }, minMs);
+}
+
+/**
+ * アプリが indexedDB.open('PadoDB', 1) を呼んだとき、はじめの failures 回を error イベントで失敗させる。
+ * window.__dbOpen.calls が呼ばれた回数、window.__dbOpen.remaining が残りの失敗の回数（途中で変えてよい）。
+ * テストが DB を直接読む open（版を付けない）は数えず、そのまま通す
+ */
+function installFailingDbOpen(page, failures) {
+    return page.evaluateOnNewDocument((n) => {
+        const original = IDBFactory.prototype.open;
+        window.__dbOpen = { calls: 0, remaining: n };
+        IDBFactory.prototype.open = function (name, version) {
+            if (name !== 'PadoDB' || version === undefined) return original.apply(this, arguments);
+            window.__dbOpen.calls++;
+            if (window.__dbOpen.remaining <= 0) return original.apply(this, arguments);
+            window.__dbOpen.remaining--;
+            const req = {};
+            const error = new DOMException('ストレージを使えません（テスト）', 'UnknownError');
+            Promise.resolve().then(() => { if (req.onerror) req.onerror({ target: { error } }); });
+            return req;
+        };
+    }, failures);
+}
+
 const validPartner = (over = {}) => ({ id: 'p-sec', partnerCode: 'P8001', name: '検証用取引先', partnerType: 'customer', ...over });
 const validDoc = (over = {}) => ({
     id: 'd-sec', docType: 'estimate', docNumber: 'QT-2026-9001', status: 'draft', issueDate: '2026-05-01',
@@ -210,4 +274,4 @@ const validDoc = (over = {}) => ({
     notes: '', internalMemo: '', childDocIds: [], ...over
 });
 
-module.exports = { BASE_URL, launchBrowser, createHarness, validPartner, validDoc };
+module.exports = { BASE_URL, launchBrowser, createHarness, installManualClock, installFailingDbOpen, validPartner, validDoc };

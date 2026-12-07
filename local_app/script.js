@@ -128,6 +128,33 @@ function openDB() {
     }));
 }
 
+// 起動時にデータベースを開けないときの、やり直しまでの間（ミリ秒）。この数だけやり直す（2026-12-07 依頼者の決定）
+const DB_OPEN_RETRY_DELAYS_MS = [500, 1000, 2000, 4000];
+
+/** ms ミリ秒待つ（処理中の印を付けたまま待つ） */
+function waitMs(ms) {
+    return trackPending(new Promise(resolve => setTimeout(resolve, ms)));
+}
+
+/**
+ * データベースを開く。開けなければ DB_OPEN_RETRY_DELAYS_MS の間をおいてやり直し、
+ * 全部失敗したら最後のエラーで reject する
+ * @returns {Promise<IDBDatabase>}
+ */
+async function openDBWithRetry() {
+    let lastError = null;
+    for (let attempt = 0; attempt <= DB_OPEN_RETRY_DELAYS_MS.length; attempt++) {
+        if (attempt > 0) await waitMs(DB_OPEN_RETRY_DELAYS_MS[attempt - 1]);
+        try {
+            return await openDB();
+        } catch (err) {
+            lastError = err;
+            console.warn(`[Pado] データベースを開けませんでした（${attempt + 1}回目）:`, err);
+        }
+    }
+    throw lastError;
+}
+
 /**
  * 書き込みトランザクションを1つ開き、enqueue(tx) の中で同期的にリクエストを積む。
  * 成功は tx.oncomplete、失敗は tx.onabort / tx.onerror で確定する（途中まで書かれた状態を残さない）。
@@ -2219,12 +2246,43 @@ function showToast(text, type) {
     textEl.textContent = text;
     el.className = `toast ${type}`;
     el.style.display = 'block';
+    setToastAction(null);
     clearTimeout(_toastTimer);
     if (type !== 'error' && type !== 'info') {
         _toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3000);
     }
 }
+/** 今出ているトーストが閉じられる（隠れる）のを待つ */
+function whenToastClosed() {
+    return new Promise((resolve) => {
+        const el = document.getElementById('toast');
+        if (!el || el.style.display === 'none') { resolve(); return; }
+        const observer = new MutationObserver(() => {
+            if (el.style.display === 'none') { observer.disconnect(); resolve(); }
+        });
+        observer.observe(el, { attributes: true, attributeFilter: ['style'] });
+    });
+}
+
+// トーストのボタン（「もう一度試す」など）を押したときの処理。null なら隠す
+let _toastAction = null;
+function setToastAction(action) {
+    _toastAction = action;
+    const btn = document.getElementById('toast-action');
+    if (!btn) return;
+    btn.hidden = !action;
+    btn.textContent = action ? action.label : '';
+}
 function initToast() {
+    const action = document.getElementById('toast-action');
+    if (action) action.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const current = _toastAction;
+        if (!current) return;
+        document.getElementById('toast').style.display = 'none';
+        setToastAction(null);
+        current.run();
+    });
     const el = document.getElementById('toast-close');
     if (el) el.addEventListener('click', () => {
         document.getElementById('toast').style.display = 'none';
@@ -2265,6 +2323,7 @@ function showNotificationToast(text) {
     textEl.textContent = text;
     el.className = 'toast info clickable';
     el.style.display = 'block';
+    setToastAction(null);
     clearTimeout(_toastTimer);
 
     // クリックハンドラ（閉じるボタン以外）
@@ -2406,8 +2465,10 @@ async function importAllData(data, options) {
                     throw new Error(`帳票「${doc.docNumber || doc.id}」の取引先が見つかりません（別の画面で削除された可能性があります）`);
                 }
                 docIds.add(doc.id);
-                finalDocs.push(doc);
-                tx.objectStore('documents').put(doc);
+                // 以前の版の書き出しから戻すときも、クレジットカード払いの領収書の印紙の欄は今の規則に合わせる
+                const rec = fixCreditCardReceiptStamp(doc) || doc;
+                finalDocs.push(rec);
+                tx.objectStore('documents').put(rec);
                 added.documents++;
             }
 
@@ -2829,6 +2890,53 @@ function initActionDelegation() {
 }
 
 // ============================================================
+// 一度だけのデータの直し（起動時）
+// ============================================================
+// 済みの印（app_settings）。書き出し（EXPORT_SETTING_KEYS）には入れない
+const MIGRATION_CREDIT_CARD_STAMP_KEY = 'migration_credit_card_receipt_stamp';
+
+/**
+ * 以前に保存したクレジットカード払いの領収書で、印紙の欄が残っているものを今の規則どおりに直す。
+ * 済みの印の確認・帳票の書き換え・印の書き込みを1つのトランザクションで行う。途中で失敗したら
+ * 何も変えず（印も残さず）、次の起動でやり直す。
+ * @returns {Promise<number|null>} 今回直した件数。既に済んでいれば null
+ */
+async function migrateCreditCardReceiptStamps() {
+    const outcome = { fixed: null };
+    let failure = null;
+    try {
+        await runWriteTx(['app_settings', 'documents'], (tx) => {
+            const fail = (e) => { if (!failure) { failure = e; tx.abort(); } };
+            const guard = (fn) => () => { try { fn(); } catch (e) { fail(e); } };
+            const settings = tx.objectStore('app_settings');
+            const flagReq = settings.get(MIGRATION_CREDIT_CARD_STAMP_KEY);
+            flagReq.onsuccess = guard(() => {
+                if (flagReq.result) return;
+                let fixed = 0;
+                const cursorReq = tx.objectStore('documents').index('docType').openCursor(IDBKeyRange.only('receipt'));
+                cursorReq.onsuccess = guard(() => {
+                    const cursor = cursorReq.result;
+                    if (cursor) {
+                        const fixedDoc = fixCreditCardReceiptStamp(cursor.value);
+                        if (fixedDoc) {
+                            cursor.update(fixedDoc);
+                            fixed++;
+                        }
+                        cursor.continue();
+                        return;
+                    }
+                    settings.put({ id: MIGRATION_CREDIT_CARD_STAMP_KEY, value: { fixed, doneAt: new Date().toISOString() } });
+                    outcome.fixed = fixed;
+                });
+            });
+        });
+    } catch (e) {
+        throw failure || e;
+    }
+    return outcome.fixed;
+}
+
+// ============================================================
 // 初期化
 // ============================================================
 async function initApp() {
@@ -2837,13 +2945,27 @@ async function initApp() {
     // DB を開けなかったときのエラーを閉じられるよう、トーストの閉じるボタンは先に用意する
     try { initToast(); } catch (e) { console.warn('[Pado] init skip:', 'initToast', e); }
 
+    await openDatabaseAndStart();
+}
+
+/**
+ * データベースを開いて（開けなければ間をおいてやり直して）起動を続ける。全部失敗したら、
+ * エラーに「もう一度試す」ボタンを付けて示し、押されたらまた開きにいく
+ */
+async function openDatabaseAndStart() {
     // Phase 0: DB初期化（全処理の前提）
     try {
-        db = await openDB();
+        db = await openDBWithRetry();
     } catch (err) {
-        showToast('データベースの初期化に失敗しました: ' + err.message, 'error');
+        showToast('データベースの初期化に失敗しました: ' + (err && err.message), 'error');
+        setToastAction({ label: 'もう一度試す', run: openDatabaseAndStart });
         return;
     }
+    await startApp();
+}
+
+/** データベースを開いた後の起動 */
+async function startApp() {
 
     // 同期的UI初期化（DB不要）— 個別init失敗がアプリ全体を停止させないようtry-catchでラップ
     const initFns = [
@@ -2855,6 +2977,14 @@ async function initApp() {
     ];
     for (const fn of initFns) {
         try { fn(); } catch (e) { console.warn('[Pado] init skip:', fn.name, e); }
+    }
+
+    // 以前の版のデータの一度だけの直し。失敗しても起動は止めない（次の起動でやり直す）
+    let migratedStampCount = null;
+    try {
+        migratedStampCount = await migrateCreditCardReceiptStamps();
+    } catch (e) {
+        console.warn('[Pado] 領収書の印紙の欄を直せませんでした（次の起動でやり直します）:', e);
     }
 
     // Phase 1: 並列DB読み出し（1つ失敗しても起動を止めない）
@@ -2877,13 +3007,18 @@ async function initApp() {
         if (allDocs.length === 0 && allPartners.length === 0 && await autoLoadSampleData()) {
             showToast('サンプルデータを読み込みました。ご自身のデータで始める場合は、設定タブの「全データ削除」からリセットできます。', 'info');
         }
+        if (migratedStampCount > 0) {
+            showToast(`以前に保存したクレジットカード払いの領収書 ${migratedStampCount} 件の印紙の欄を、今の規則に合わせて直しました（クレジットカード払いは収入印紙が要りません）。`, 'info');
+        }
     } catch (e) {
         console.warn('[Pado] UI init skip:', e);
     }
 
     // Phase 3: Fire-and-forget（非クリティカル）
     registerServiceWorker();
-    checkNotification();
+    // 直した件数の知らせ（一度しか出さない）を、開発元のお知らせで上書きしない。閉じてから見にいく
+    if (migratedStampCount > 0) whenToastClosed().then(checkNotification);
+    else checkNotification();
 
     // アプリ準備完了
     document.body.dataset.appReady = 'true';

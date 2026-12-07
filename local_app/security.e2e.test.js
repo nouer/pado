@@ -12,6 +12,7 @@ const path = require('path');
 const http = require('http');
 // script.js のどこまでが動いたかを記録する（scripts/test.sh の最後に集計する）
 const coverage = require('../tools/e2e_coverage');
+const { installManualClock: installRetryClock } = require('../tools/e2e_helpers');
 
 const BASE_URL = `http://${process.env.E2E_APP_HOST || 'pado-app'}:80`;
 const VERCEL_JSON = JSON.parse(fs.readFileSync(path.join(__dirname, 'vercel.json'), 'utf-8'));
@@ -1446,7 +1447,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
     async function openWithBrokenDB(mode) {
         await openFreshPage({
             url: `${BASE_URL}/`,
-            beforeLoad: (p) => p.evaluateOnNewDocument((m) => {
+            beforeLoad: async (p) => { await installRetryClock(p, { minMs: 100 }); await p.evaluateOnNewDocument((m) => {
                 const original = IDBFactory.prototype.open;
                 IDBFactory.prototype.open = function (name, ...rest) {
                     if (name !== 'PadoDB') return original.call(this, name, ...rest);
@@ -1456,13 +1457,18 @@ describe('セキュリティ・不具合修正 E2E', () => {
                     setTimeout(() => { if (req.onerror) req.onerror({ target: { error } }); }, 0);
                     return req;
                 };
-            }, mode)
+            }, mode); }
         });
     }
 
     for (const [id, mode, label] of [['DB-001', 'event', 'error イベント'], ['DB-002', 'throw', '例外']]) {
         test(`${id}: 起動時に DB を開けない（${label}）と、閉じられるエラーを示し、ページは落ちない`, async () => {
             await openWithBrokenDB(mode);
+            // 起動時はやり直す（0.5・1・2・4秒）。時計を進めて、全部失敗したところを見る
+            for (const ms of [500, 1000, 2000, 4000]) {
+                await page.waitForFunction((d) => window.__clock.held().includes(d), { polling: 50 }, ms);
+                await page.evaluate((d) => window.__clock.advance(d), ms);
+            }
             await waitToast(/データベースの初期化に失敗しました: ストレージを使えません（テスト）/);
             expect(await page.$eval('#toast', el => el.classList.contains('error'))).toBe(true);
             await waitIdle();

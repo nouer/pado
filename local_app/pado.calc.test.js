@@ -46,6 +46,7 @@ const {
     MAX_DOC_SEQUENCE,
     nextDocSequenceNumber,
     docNumberBase,
+    fixCreditCardReceiptStamp,
 } = require('./pado.calc.js');
 
 // ============================================================
@@ -1546,5 +1547,32 @@ describe('サンプルデータの検証 (UT-SMP)', () => {
         const r = validateImportData(sampleData);
         expect(r.errors).toEqual([]);
         expect(r.valid).toBe(true);
+    });
+});
+
+describe('クレジットカード払いの領収書の印紙の欄を直す (UT-STPFIX)', () => {
+    const receipt = (over = {}) => ({
+        id: 'r1', docType: 'receipt', paymentMethod: 'credit_card', revenueStampRequired: true, revenueStampAmount: 200,
+        taxSummary: { subtotal: 60000, totalTax: 6000, total: 66000 }, updatedAt: '2026-01-01T00:00:00.000Z', ...over
+    });
+    test('UT-STPFIX-001: 印紙の欄が残ったクレジットカード払いの領収書は、印紙を不要・0円にした写しを返す（元は変えない）', () => {
+        const original = receipt();
+        const fixed = fixCreditCardReceiptStamp(original);
+        expect(fixed).toEqual({ ...original, revenueStampRequired: false, revenueStampAmount: 0 });
+        expect(fixed).not.toBe(original);
+        expect(original.revenueStampRequired).toBe(true);
+    });
+    test('UT-STPFIX-002: 金額だけ残っているもの・要否だけ残っているものも直す', () => {
+        expect(fixCreditCardReceiptStamp(receipt({ revenueStampRequired: false, revenueStampAmount: 400 }))).toMatchObject({ revenueStampRequired: false, revenueStampAmount: 0 });
+        expect(fixCreditCardReceiptStamp(receipt({ revenueStampAmount: 0 }))).toMatchObject({ revenueStampRequired: false, revenueStampAmount: 0 });
+    });
+    test('UT-STPFIX-003: 直す必要の無いものは null（現金払い・既に直っている・領収書でない・印紙の欄が無い）', () => {
+        expect(fixCreditCardReceiptStamp(receipt({ paymentMethod: 'cash' }))).toBeNull();
+        expect(fixCreditCardReceiptStamp(receipt({ paymentMethod: '' }))).toBeNull();
+        expect(fixCreditCardReceiptStamp(receipt({ revenueStampRequired: false, revenueStampAmount: 0 }))).toBeNull();
+        expect(fixCreditCardReceiptStamp(receipt({ docType: 'invoice' }))).toBeNull();
+        const { revenueStampRequired, revenueStampAmount, ...bare } = receipt();
+        expect(fixCreditCardReceiptStamp(bare)).toBeNull();
+        expect(fixCreditCardReceiptStamp(null)).toBeNull();
     });
 });
