@@ -30,8 +30,8 @@ step() {
 }
 
 step "テスト用コンテナのビルド" docker compose build pado-test pado-app
-# apk の chromium は版を固定していない（alpine の倉庫は古い版を消す）。どの版で回したかをログに残す
-step "ブラウザの版" docker compose run --rm --no-deps pado-test sh -c 'chromium-browser --version; node --version'
+# Chrome for Testing の版は Dockerfile.test で固定している。どの版で回したかをログに残す
+step "ブラウザの版" docker compose run --rm --no-deps pado-test sh -c '"$PUPPETEER_EXECUTABLE_PATH" --version; node --version'
 step "E2E のカバレッジの記録を消す" docker compose run --rm --no-deps pado-test node tools/e2e_coverage.js reset
 # ユニット（pado.calc.test.js）＋ E2E（e2e.test.js・security.e2e.test.js）
 step "ユニット＋E2E" docker compose run --rm pado-test npm test

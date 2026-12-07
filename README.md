@@ -85,7 +85,7 @@ pado は、紙の帳票の手軽さとデジタルの便利さを両立するた
 | フロントエンド | HTML + vanilla JavaScript (SPA) |
 | データストア | IndexedDB |
 | PWA | Web App Manifest + Service Worker |
-| コンテナ | Docker (nginx:alpine / node:alpine) |
+| コンテナ | Docker（配信 nginx:alpine・テスト node:22-bookworm-slim＋Chrome for Testing 158.0.8127.107。版の上げ方は CLAUDE.md） |
 | テスト | Jest (単体テスト) + Puppeteer (E2Eテスト) |
 
 ### セットアップ（ローカル開発）

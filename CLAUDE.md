@@ -48,9 +48,19 @@ docker compose run --rm pado-test npm test               # ユニット＋E2E
 docker compose run --rm pado-test npm run test:usecases  # ユースケースE2E
 ```
 
-### ベースイメージの digest を更新する
+### テスト用イメージの版を更新する
 
-`Dockerfile`（`nginx:alpine`）と `Dockerfile.test`（`node:18-alpine`）の `FROM` は、タグに digest を付けて固定している。上げるときは `docker pull nginx:alpine` などで新しいイメージを取り、`docker inspect --format '{{index .RepoDigests 0}}' nginx:alpine` で出た `sha256:…` に書き換え、`bash scripts/test.sh` が通ることを確かめてから、その digest だけを変えるコミットにする。CI の actions はコミット SHA で固定し、行末に版をコメントで残す（`gh api repos/actions/checkout/git/ref/tags/<版>` で SHA を引く）。apk のパッケージ（chromium 等）は倉庫から古い版が消えるので固定せず、`scripts/test.sh` の「ブラウザの版」の段で実際の版をログに出す。
+固定しているものは3つ。上げるときは1つずつ変え、`flock <ロック> bash scripts/test.sh` が通ることを確かめてから、その版だけを変えるコミットにする。
+
+| 何 | どこ | 上げ方 |
+|---|---|---|
+| 配信の `nginx:alpine` | `Dockerfile` の `FROM` | `docker buildx imagetools inspect nginx:alpine` の `Digest:` の `sha256:…` に書き換える |
+| テストの `node:22-bookworm-slim` | `Dockerfile.test` の `FROM` | `docker buildx imagetools inspect node:22-bookworm-slim` の `Digest:` に書き換える |
+| ブラウザ（Chrome for Testing） | `Dockerfile.test` の `ARG CHROME_VERSION` | [Chrome for Testing の Stable](https://googlechromelabs.github.io/chrome-for-testing/) の版に書き換える。`npx @puppeteer/browsers install chrome@<版>` で入る版であること。puppeteer（`package.json`）がその版で動くかを全テストで確かめ、動かなければ puppeteer も上げて `npm install` で `package-lock.json` を更新する |
+
+`scripts/test.sh` の「ブラウザの版」の段が、実際に動いた Chrome と Node の版をログに出す。ここが `CHROME_VERSION` と同じであることを確かめる。CI（`.github/workflows/test.yml`）も同じ `scripts/test.sh` で同じイメージを使う。CI の actions はコミット SHA で固定し、行末に版をコメントで残す（`gh api repos/actions/checkout/git/ref/tags/<版>` で SHA を引く）。
+
+Chrome を上げると E2E の到達率の測り方に影響が出ることがある（Chrome 158 では、移動で捨てた文書の記録が残らなくなった）。到達率が急に下がったら、まず `tools/e2e_coverage.js` の取り方を疑う。
 
 ## コーディング規約
 

@@ -1,20 +1,25 @@
-FROM node:18-alpine@sha256:8d6421d663b4c28fd3ebc498332f249011d118945588d0a35cb9bc4b8ca09d9e
+# 版は digest で固定する（更新手順は CLAUDE.md の「テスト用イメージの版を更新する」）
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 
-# Install Chromium and dependencies for Puppeteer
-RUN apk add --no-cache \
-      bash \
-      chromium \
-      nss \
-      freetype \
-      harfbuzz \
-      ca-certificates \
-      ttf-freefont \
-      font-noto-cjk
+# ブラウザは Chrome for Testing の版を指定して入れる（alpine の apk の chromium は版を固定できない）。
+# 版を上げるときは CHROME_VERSION と package.json の puppeteer を一緒に見直す
+ARG CHROME_VERSION=158.0.8127.107
+ARG PUPPETEER_BROWSERS_VERSION=3.3.1
+ENV CHROME_VERSION=${CHROME_VERSION} \
+    TZ=Asia/Tokyo
 
-# Tell Puppeteer to skip installing Chrome. We'll be using the installed package.
-ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true \
-    PUPPETEER_SKIP_DOWNLOAD=true \
-    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
+# 日本語フォント（画面の写しの文字化けを防ぐ）・タイムゾーン。
+# Chrome が要る共有ライブラリは --install-deps が Chrome for Testing の deb.deps から apt で入れる
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends bash ca-certificates fonts-noto-cjk tzdata unzip \
+ && npx -y @puppeteer/browsers@${PUPPETEER_BROWSERS_VERSION} install chrome@${CHROME_VERSION} \
+      --path /opt/chrome-for-testing --install-deps \
+ && ln -s /opt/chrome-for-testing/chrome/linux-${CHROME_VERSION}/chrome-linux64/chrome /usr/local/bin/chrome-for-testing \
+ && rm -rf /var/lib/apt/lists/* /root/.npm
+
+# Puppeteer にブラウザを取りに行かせない（上で入れた版を使う）
+ENV PUPPETEER_SKIP_DOWNLOAD=true \
+    PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chrome-for-testing
 
 WORKDIR /app
 

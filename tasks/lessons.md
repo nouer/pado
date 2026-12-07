@@ -32,3 +32,14 @@ E2E 中の script.js の行の到達率を puppeteer の `page.coverage` で測�
 ### ルール
 - 到達率は `includeRawScriptCoverage: true` の生の記録から作り、ブロック単位の情報が無い関数は頭の行だけを到達とする（`tools/e2e_coverage.js` の `usedRanges`）
 - 測り方を入れたら、数値をそのまま信じず、未到達の行の一覧を出して「通っていないはずの枝」が未到達になっているかを確かめる
+
+---
+
+## 2026-12-07: Chrome 158 で E2E の到達率が 95% から 87.5% に落ちた（測り方の問題）
+
+### 問題
+テスト用のブラウザを alpine の chromium から Chrome for Testing 158 に替えたら、テストは全部通るのに到達率が 87.5% になり下限を割った。`exportData` など確かに通している関数まで未到達になっていた。CDP で確かめると、Chrome 158 の `Profiler.takePreciseCoverage` は、移動（goto・reload）で捨てた文書の script.js の記録を返さない。最後の文書の記録だけが残り、しかもキャッシュから戻った関数でブロック単位の情報が無い。
+
+### ルール
+- 到達率は、移動のたびに捨てられる前提で取る。`tools/e2e_coverage.js` は自前の CDP セッションで記録し、`page.goto`・`reload`・`goBack`・`goForward` の前にそれまでの記録を取り出して貯める
+- ブラウザの版を上げて数値が大きく動いたら、アプリより先に測り方を疑い、CDP の生の記録で確かめる
