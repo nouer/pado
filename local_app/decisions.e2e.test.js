@@ -290,4 +290,128 @@ describe('依頼者の決定 E2E', () => {
             expect(await h.page.$eval('#toast-action', el => el.hidden)).toBe(true);
         });
     });
+
+    // ============================================================
+    // P1: 「更新を確認」を確認中にもう一度押しても、先の確認の結果が後から表示を書き換えない
+    // ============================================================
+    describe('P1: 更新の確認の重なり', () => {
+        /** ServiceWorkerRegistration.update を、テストが決めた順・結果で終わらせる（ブラウザの API を差し替え、アプリには手を入れない） */
+        const holdUpdates = (page) => page.evaluateOnNewDocument(() => {
+            window.__updates = [];
+            ServiceWorkerRegistration.prototype.update = function () {
+                return new Promise((resolve, reject) => window.__updates.push({ resolve: () => resolve(this), reject }));
+            };
+        });
+        async function openSettingsWithHeldUpdates() {
+            await h.openFreshPage({ beforeLoad: holdUpdates });
+            // 最初の導入が終わり、Service Worker が受け持つまで待つ（確認の重なりだけを見る）
+            await h.page.waitForFunction(async () => {
+                const reg = await navigator.serviceWorker.getRegistration();
+                return !!(reg && reg.active && !reg.installing && !reg.waiting && navigator.serviceWorker.controller);
+            }, { polling: 100 });
+            await h.clickTab('settings');
+        }
+        const status = () => h.page.$eval('#update-check-status', el => el.textContent);
+
+        test('DEC-UPD-001: 確認中はボタンを押せず、押しても2回目の確認は始まらない。終われば押せる', async () => {
+            await openSettingsWithHeldUpdates();
+            await h.click('#check-update-btn');
+            await h.page.waitForFunction(() => window.__updates.length === 1, { polling: 50 });
+            expect(await status()).toBe('確認中...');
+            expect(await h.page.$eval('#check-update-btn', el => el.disabled)).toBe(true);
+            await h.click('#check-update-btn');
+            expect(await h.page.evaluate(() => window.__updates.length)).toBe(1);
+            await h.page.evaluate(() => window.__updates[0].resolve());
+            await h.page.waitForFunction(() => document.getElementById('update-check-status').textContent === '最新バージョンです', { polling: 50 });
+            expect(await h.page.$eval('#check-update-btn', el => el.disabled)).toBe(false);
+        });
+
+        test('DEC-UPD-002: 確認が重なっても、後から始めた確認の結果だけが表示に残る', async () => {
+            await openSettingsWithHeldUpdates();
+            // ボタンを使わずに2回始める（画面に戻ったときの確認などと重なった場合）
+            await h.page.evaluate(() => { checkForUpdate(); checkForUpdate(); });
+            await h.page.waitForFunction(() => window.__updates.length === 2, { polling: 50 });
+            // 後の確認が先に終わり（最新）、先の確認が後で失敗する
+            await h.page.evaluate(() => window.__updates[1].resolve());
+            await h.page.waitForFunction(() => document.getElementById('update-check-status').textContent === '最新バージョンです', { polling: 50 });
+            await h.page.evaluate(() => window.__updates[0].reject(new Error('先の確認の失敗')));
+            await h.waitIdle();
+            expect(await status()).toBe('最新バージョンです');
+            expect(await h.page.$eval('#check-update-btn', el => el.disabled)).toBe(false);
+        });
+    });
+
+    // ============================================================
+    // P2: スマホ幅でトーストが画面上部の題名やタブにかぶらない
+    // ============================================================
+    describe('P2: トーストの位置', () => {
+        const rectOf = (sel) => h.page.$eval(sel, el => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; });
+        const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        const LONG = '保存できませんでした: 取引先名を入力してください。金額は0以上で入力してください。発行日は正しい日付で入力してください';
+
+        test('DEC-TST-003: 編集画面を開いていても、開発元のお知らせのトーストは押せばお知らせを開く', async () => {
+            await h.openFreshPage({
+                viewport: { width: 375, height: 667 },
+                beforeLoad: (page) => page.evaluateOnNewDocument(() => {
+                    window.__opened = [];
+                    window.open = (url) => { window.__opened.push(String(url)); return null; };
+                })
+            });
+            await h.openNewDoc('invoice');
+            await h.page.evaluate(() => showNotificationToast('開発元からのお知らせがあります。タップして確認'));
+            const hit = await h.page.evaluate(() => {
+                const t = document.getElementById('toast-text').getBoundingClientRect();
+                const el = document.elementFromPoint(t.left + 10, t.top + t.height / 2);
+                el.click();
+                return el.id;
+            });
+            expect(hit).toBe('toast-text');
+            expect(await h.page.evaluate(() => window.__opened)).toEqual(['/notify.html']);
+        });
+
+        for (const [width, height] of [[375, 667], [360, 640], [320, 568], [768, 1024], [1280, 800]]) {
+            test(`DEC-TST-001: ${width}px でトーストは画面の下側に出て、題名・タブ・トップへ戻るボタンにかぶらない`, async () => {
+                await h.openFreshPage({ viewport: { width, height } });
+                await h.clickSubTab('estimate');
+                await h.page.evaluate((t) => showToast(t, 'error'), LONG);
+                const toast = await rectOf('#toast');
+                expect(toast.bottom).toBeLessThanOrEqual(height);
+                expect(toast.top).toBeGreaterThan(height / 2);
+                for (const sel of ['.app-header', '#main-tab-nav', '#doc-sub-tab-nav', '#scroll-top-btn']) {
+                    expect({ sel, overlap: overlaps(toast, await rectOf(sel)) }).toEqual({ sel, overlap: false });
+                }
+                // 閉じるボタンは押せる（ほかの要素に覆われていない）
+                const closable = await h.page.evaluate(() => {
+                    const b = document.getElementById('toast-close');
+                    const r = b.getBoundingClientRect();
+                    return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b;
+                });
+                expect(closable).toBe(true);
+            });
+
+            test(`DEC-TST-002: ${width}px で帳票の編集画面を開いているとき、トーストは保存・キャンセルのボタンと見出しにかぶらない`, async () => {
+                await h.openFreshPage({ viewport: { width, height } });
+                await h.openNewDoc('invoice');
+                await h.page.evaluate((t) => showToast(t, 'error'), LONG);
+                const toast = await rectOf('#toast');
+                for (const sel of ['#btn-save-doc', '#btn-cancel-doc', '#doc-editor-overlay .overlay-header']) {
+                    expect({ sel, overlap: overlaps(toast, await rectOf(sel)) }).toEqual({ sel, overlap: false });
+                }
+                // 編集画面の欄にかぶっていても、押す操作は下の欄へ通る（閉じるボタンは押せる）
+                const passThrough = await h.page.evaluate(() => {
+                    const t = document.getElementById('toast').getBoundingClientRect();
+                    const x = t.left + 20;
+                    const y = t.top + t.height / 2;
+                    const hit = document.elementFromPoint(x, y);
+                    const c = document.getElementById('toast-close').getBoundingClientRect();
+                    return { hitToast: !!hit.closest('#toast'), closeOnTop: document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2).id };
+                });
+                expect(passThrough).toEqual({ hitToast: false, closeOnTop: 'toast-close' });
+                // 編集画面を閉じると、トーストは画面の下端へ戻る
+                await h.click('#btn-close-doc-editor');
+                await h.page.waitForFunction(() => getComputedStyle(document.getElementById('doc-editor-overlay')).display === 'none', { polling: 50 });
+                await h.page.waitForFunction(() => document.getElementById('toast').getBoundingClientRect().bottom > window.innerHeight - 40, { polling: 50 });
+            });
+        }
+    });
 });

@@ -134,6 +134,10 @@ describe('E2E Test: Pado App', () => {
                 const o = document.getElementById(overlay);
                 if (o && o.style.display !== 'none' && o.style.display !== '') document.getElementById(button)?.click();
             }
+            // 前のテストが残したトースト（自動では消えないお知らせ・エラー）を閉じる。画面の下側に出るので、
+            // 残すと次のテストの実際のマウス操作（clickCount 付きの click）が閉じるボタンに当たることがある
+            const toast = document.getElementById('toast');
+            if (toast && toast.style.display !== 'none') document.getElementById('toast-close')?.click();
             const search = document.getElementById('partner-search');
             if (search && search.value) {
                 search.value = '';

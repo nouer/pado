@@ -2273,6 +2273,21 @@ function setToastAction(action) {
     btn.hidden = !action;
     btn.textContent = action ? action.label : '';
 }
+/**
+ * 画面の上に重なる画面（.overlay）が開いているあいだ、<body> に overlay-open を付ける。
+ * トーストはこの印を見て、開いている画面の下端のボタンにかぶらない高さへ上がる（style.css）
+ */
+function initOverlayWatch() {
+    const overlays = Array.from(document.querySelectorAll('.overlay'));
+    const update = () => {
+        const open = overlays.some(o => getComputedStyle(o).display !== 'none');
+        document.body.classList.toggle('overlay-open', open);
+    };
+    const observer = new MutationObserver(update);
+    overlays.forEach(o => observer.observe(o, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] }));
+    update();
+}
+
 function initToast() {
     const action = document.getElementById('toast-action');
     if (action) action.addEventListener('click', (event) => {
@@ -2732,18 +2747,28 @@ function setUpdateStatus(text, autoClear = false) {
     }
 }
 
+// 「更新を確認」の何回目か。重なったときは、後から始めた確認だけが表示を書く
+let updateCheckSeq = 0;
+
 async function checkForUpdate() {
+    const seq = ++updateCheckSeq;
+    const latest = () => seq === updateCheckSeq;
+    const show = (text, autoClear) => { if (latest()) setUpdateStatus(text, autoClear); };
+    const btn = document.getElementById('check-update-btn');
+
     if (!swRegistration) {
-        setUpdateStatus('Service Workerが未登録です');
+        show('Service Workerが未登録です');
         return;
     }
 
-    setUpdateStatus('確認中...');
+    // 確認中はボタンを押せなくする（終わったら、後から始めた確認がなければ戻す）
+    if (btn) btn.disabled = true;
+    show('確認中...');
 
     try {
         // 既にwaitingのSWがある場合
         if (swRegistration.waiting) {
-            setUpdateStatus('新しいバージョンを検出しました');
+            show('新しいバージョンを検出しました');
             showUpdateBanner();
             return;
         }
@@ -2752,7 +2777,7 @@ async function checkForUpdate() {
 
         // update()後に即座にwaitingになった場合
         if (swRegistration.waiting) {
-            setUpdateStatus('新しいバージョンを検出しました');
+            show('新しいバージョンを検出しました');
             showUpdateBanner();
             return;
         }
@@ -2761,27 +2786,26 @@ async function checkForUpdate() {
         if (swRegistration.installing) {
             const installingWorker = swRegistration.installing;
             await new Promise((resolve) => {
+                // 導入が終われば（installed・activating・activated・redundant のどれでも）次へ進む。
+                // 最初の導入では installed をすぐ抜けて activating になるので、installed だけを待つと止まりうる。
                 // 代入でなく addEventListener にする。updatefound の処理が同じ worker に付けるものを消さない／消されない
-                installingWorker.addEventListener('statechange', () => {
-                    if (installingWorker.state === 'installed' || installingWorker.state === 'redundant') {
-                        resolve();
-                    }
-                });
+                const done = () => installingWorker.state !== 'installing';
+                installingWorker.addEventListener('statechange', () => { if (done()) resolve(); });
                 // フォールバック: ハンドラ設定前に状態遷移が完了していた場合
-                if (installingWorker.state === 'installed' || installingWorker.state === 'redundant') {
-                    resolve();
-                }
+                if (done()) resolve();
             });
             if (swRegistration.waiting) {
-                setUpdateStatus('新しいバージョンを検出しました');
+                show('新しいバージョンを検出しました');
                 showUpdateBanner();
                 return;
             }
         }
 
-        setUpdateStatus('最新バージョンです', true);
+        show('最新バージョンです', true);
     } catch (e) {
-        setUpdateStatus('確認に失敗しました');
+        show('確認に失敗しました');
+    } finally {
+        if (btn && latest()) btn.disabled = false;
     }
 }
 
@@ -2944,6 +2968,7 @@ async function initApp() {
 
     // DB を開けなかったときのエラーを閉じられるよう、トーストの閉じるボタンは先に用意する
     try { initToast(); } catch (e) { console.warn('[Pado] init skip:', 'initToast', e); }
+    try { initOverlayWatch(); } catch (e) { console.warn('[Pado] init skip:', 'initOverlayWatch', e); }
 
     await openDatabaseAndStart();
 }

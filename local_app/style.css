@@ -34,6 +34,9 @@
     --scroll-top-inset: 8px;
     --scroll-top-size: 36px;
     --toast-btn-gap: 8px;
+    /* トーストの下端の高さ。上に重なる画面を開いているときは、その下端のボタンの帯（約 100px）より上 */
+    --toast-bottom: 16px;
+    --toast-bottom-over-overlay: 112px;
 }
 
 /* ============================================================
@@ -351,7 +354,9 @@ a.btn { text-decoration: none; }
 }
 .toast {
     position: fixed;
-    top: 16px;
+    /* 画面の下側に出す。上には題名・タブ・トップへ戻るボタンがあり、どの幅でもかぶる（2026-12-07）。
+       上に重なる画面を開いているときは、その下端のボタン（保存・キャンセル）より上へ上げる */
+    bottom: calc(var(--toast-bottom) + env(safe-area-inset-bottom, 0px));
     left: 50%;
     transform: translateX(-50%);
     z-index: 10000;
@@ -382,8 +387,11 @@ a.btn { text-decoration: none; }
     padding: 0 4px;
     line-height: 1;
 }
+body.overlay-open .toast {
+    --toast-bottom: var(--toast-bottom-over-overlay);
+}
 @keyframes toast-in {
-    from { opacity: 0; transform: translateX(-50%) translateY(-12px); }
+    from { opacity: 0; transform: translateX(-50%) translateY(12px); }
     to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 .toast-action {
@@ -391,6 +399,12 @@ a.btn { text-decoration: none; }
     margin-top: 8px;
 }
 .toast-action[hidden] { display: none; }
+/* 上に重なる画面を開いているあいだ、トーストは中身の欄にかぶることがある。押す・選ぶ操作は下の欄へ通し、
+   閉じるボタンと「もう一度試す」だけを受ける（かぶっても操作の邪魔にしない）。
+   押すとお知らせを開くトースト（.clickable）は、押す操作そのものが役目なので通さない */
+body.overlay-open .toast:not(.clickable) { pointer-events: none; }
+body.overlay-open .toast-close,
+body.overlay-open .toast-action { pointer-events: auto; }
 .toast.clickable { cursor: pointer; }
 .toast.clickable:hover { filter: brightness(0.95); }
 
