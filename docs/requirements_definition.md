@@ -404,6 +404,7 @@ IndexedDB `items` ストア（keyPath: `id`）
 - データはブラウザ内に保存し、外部サーバーへの送信は一切行わないこと
 - 保存データ・インポートしたデータを画面に出すときは、属性値を含めてエスケープすること
 - インラインのスクリプト（onclick 等）を使わず、Content-Security-Policy で外部・インラインのスクリプトを禁じること
+- インラインのスタイル（`style` 属性・`<style>` 要素）を使わず、Content-Security-Policy の `style-src` も `'self'` だけにすること
 - 配信時に Content-Security-Policy・X-Content-Type-Options・Referrer-Policy・X-Frame-Options・Permissions-Policy を付けること（`local_app/vercel.json` と `nginx/default.conf` で同じ値）
 - テストのファイルを配信しないこと
 

@@ -12,6 +12,8 @@ const fs = require('fs');
 const http = require('http');
 // script.js のどこまでが動いたかを記録する（scripts/test.sh の最後に集計する）
 const coverage = require('../tools/e2e_coverage');
+// CSP の違反（style 属性・style 要素など）が1件でもあれば、そのテストを失敗にする
+const csp = require('../tools/csp_guard');
 
 describe('E2E Test: Pado App', () => {
     let browser;
@@ -63,6 +65,7 @@ describe('E2E Test: Pado App', () => {
         });
         page = await browser.newPage();
         await coverage.start(page);
+        await csp.attach(page);
         await page.setViewport({ width: 1280, height: 800 });
         // お知らせ・印刷の別タブを開かない（アプリの関数は差し替えず、ブラウザの window.open だけを止める）
         await page.evaluateOnNewDocument(() => {
@@ -115,6 +118,10 @@ describe('E2E Test: Pado App', () => {
 
     beforeEach(() => {
         pageErrors.length = 0;
+    });
+
+    afterEach(() => {
+        csp.expectNone(page, expect.getState().currentTestName);
     });
 
     // 片付け: 失敗したテストが開いたままにしたダイアログ・画面を閉じ、次のテストへ状態を持ち越さない
@@ -289,6 +296,7 @@ describe('E2E Test: Pado App', () => {
     // ============================================================
     test('E2E-INIT-005: 起動スピナーが表示され初期化後に消失する', async () => {
         const freshPage = await browser.newPage();
+        await csp.attach(freshPage);
         await freshPage.setViewport({ width: 1280, height: 800 });
         freshPage.on('dialog', async dialog => { await dialog.accept(); });
 
@@ -310,7 +318,9 @@ describe('E2E Test: Pado App', () => {
             });
             expect(spinnerVisible).toBe(false);
         } finally {
+            const violations = csp.take(freshPage);
             await freshPage.close();
+            if (violations.length > 0) throw new Error(`CSP の違反（別タブ）:\n${violations.join('\n')}`);
         }
     });
 
@@ -319,6 +329,7 @@ describe('E2E Test: Pado App', () => {
     // ============================================================
     test('E2E-INIT-006: コンソールに起動時間が出力される', async () => {
         const freshPage = await browser.newPage();
+        await csp.attach(freshPage);
         await freshPage.setViewport({ width: 1280, height: 800 });
         freshPage.on('dialog', async dialog => { await dialog.accept(); });
         const consoleLogs = [];
@@ -338,7 +349,9 @@ describe('E2E Test: Pado App', () => {
             expect(initLog).toBeTruthy();
 
         } finally {
+            const violations = csp.take(freshPage);
             await freshPage.close();
+            if (violations.length > 0) throw new Error(`CSP の違反（別タブ）:\n${violations.join('\n')}`);
         }
     });
 

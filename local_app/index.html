@@ -4,26 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Pado - 帳票管理</title>
-    <style>
-    :root{--primary:#1e40af;--primary-light:#dbeafe;--primary-dark:#1e3a8a;--primary-hover:#1d4ed8;--gray-50:#f9fafb;--gray-100:#f3f4f6;--gray-200:#e5e7eb;--gray-300:#d1d5db;--gray-400:#9ca3af;--gray-500:#6b7280;--gray-600:#4b5563;--gray-700:#374151;--gray-800:#1f2937;--radius:8px;--shadow:0 1px 3px rgba(0,0,0,0.1),0 1px 2px rgba(0,0,0,0.06)}
-    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-    body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Hiragino Sans','Noto Sans JP',sans-serif;font-size:14px;line-height:1.6;color:var(--gray-800);background:var(--gray-50);-webkit-font-smoothing:antialiased}
-    .app-header{background:var(--primary);color:#fff;padding:12px 16px;position:sticky;top:0;z-index:50;box-shadow:var(--shadow);display:flex;align-items:center;justify-content:space-between;gap:8px}
-    .app-header h1{font-size:18px;font-weight:700;display:flex;align-items:baseline;gap:8px;margin-left:30px}
-    .header-subtitle{font-size:13px;font-weight:400;opacity:.85}
-    .tab-nav{display:flex;background:#fff;border-bottom:2px solid var(--gray-200);position:sticky;top:46px;z-index:40}
-    .tab-btn{flex:1;padding:10px 4px;border:none;background:none;font-size:13px;font-weight:500;color:var(--gray-500);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-2px;transition:color .2s,border-color .2s}
-    .tab-btn.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
-    .tab-content{display:none;padding:12px;max-width:960px;margin:0 auto}
-    .tab-content.active{display:block}
-    .sub-tab-nav{display:flex;gap:2px;padding:8px 12px;background:var(--gray-50);border-bottom:1px solid var(--gray-200);overflow-x:auto;-webkit-overflow-scrolling:touch}
-    .sub-tab-btn{padding:6px 12px;border:1px solid var(--gray-200);background:#fff;border-radius:20px;font-size:12px;color:var(--gray-600);cursor:pointer;white-space:nowrap;transition:all .2s}
-    .sub-tab-btn.active{background:var(--primary);border-color:var(--primary);color:#fff}
-    .loading-spinner{display:flex;justify-content:center;align-items:center;padding:48px 0}
-    .loading-spinner::after{content:'';width:36px;height:36px;border:3px solid var(--gray-200);border-top-color:var(--primary);border-radius:50%;animation:spin .7s linear infinite}
-    @keyframes spin{to{transform:rotate(360deg)}}
-    body[data-app-ready="true"] .loading-spinner{display:none}
-    </style>
     <link rel="stylesheet" href="style.css">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#1e40af">
@@ -60,7 +40,7 @@
 <body>
 
 <!-- トースト通知 -->
-<div id="toast" class="toast" style="display:none">
+<div id="toast" class="toast is-hidden">
     <span id="toast-text"></span>
     <button id="toast-action" class="btn btn-sm toast-action" hidden></button>
     <button id="toast-close" class="toast-close">&times;</button>
@@ -81,7 +61,7 @@
 </header>
 
 <!-- 更新バナー -->
-<div id="update-banner" class="update-banner" style="display:none">
+<div id="update-banner" class="update-banner is-hidden">
     <span>新しいバージョンが利用可能です</span>
     <button id="update-banner-btn" class="btn btn-sm" type="button">今すぐ更新</button>
     <button id="update-banner-close" class="update-banner-close" type="button" aria-label="閉じる">&times;</button>
@@ -134,7 +114,7 @@
     <div id="doc-list" class="doc-list">
         <div class="loading-spinner"></div>
     </div>
-    <div id="doc-empty" class="empty-state" style="display:none">
+    <div id="doc-empty" class="empty-state is-hidden">
         <p>帳票がありません</p>
         <p class="empty-hint">「+ 新規作成」ボタンから帳票を作成しましょう</p>
     </div>
@@ -160,7 +140,7 @@
     </div>
 
     <div id="partner-list" class="partner-list"></div>
-    <div id="partner-empty" class="empty-state" style="display:none">
+    <div id="partner-empty" class="empty-state is-hidden">
         <p>取引先が登録されていません</p>
         <p class="empty-hint">「+ 新規登録」ボタンから取引先を登録しましょう</p>
     </div>
@@ -192,7 +172,7 @@
             <tbody id="item-table-body"></tbody>
         </table>
     </div>
-    <div id="item-empty" class="empty-state" style="display:none">
+    <div id="item-empty" class="empty-state is-hidden">
         <p>品目が登録されていません</p>
         <p class="empty-hint">「+ 新規登録」ボタンから品目を登録しましょう</p>
     </div>
@@ -297,7 +277,7 @@
                     <option value="per_total">合計に対して計算（税率ごとに1回の端数処理）</option>
                     <option value="per_line">明細行ごとに計算</option>
                 </select>
-                <p class="form-hint" id="calc-method-hint" style="display:none">登録番号を設定しているため、適格請求書の決まり（税率ごとに1回の端数処理）に合わせて「合計に対して計算」で計算します。</p>
+                <p class="form-hint is-hidden" id="calc-method-hint">登録番号を設定しているため、適格請求書の決まり（税率ごとに1回の端数処理）に合わせて「合計に対して計算」で計算します。</p>
             </div>
             <button class="btn btn-primary" id="btn-save-tax">税設定を保存</button>
         </section>
@@ -367,7 +347,7 @@
                 <button class="btn btn-primary" id="btn-export">エクスポート</button>
                 <label class="btn btn-secondary">
                     インポート
-                    <input type="file" id="import-file" accept=".json" style="display:none">
+                    <input type="file" id="import-file" accept=".json" class="is-hidden">
                 </label>
             </div>
             <hr>
@@ -381,22 +361,22 @@
                 動作確認やデモ用のサンプルデータ（取引先3件、品目6件、帳票3件）をインポートします。
                 既存データとマージされ、重複するIDは自動的にスキップされます。
             </p>
-            <p id="sample-data-offline-note" style="display:none; color: var(--danger);">
+            <p id="sample-data-offline-note" class="text-danger is-hidden">
                 この機能はオンライン環境でのみ利用できます。
             </p>
             <button class="btn btn-primary" id="import-sample-btn">サンプルインポート</button>
-            <div id="sample-data-message" style="margin-top: 0.5rem;"></div>
+            <div id="sample-data-message" class="sample-data-message"></div>
         </section>
 
         <!-- お知らせ -->
         <section class="settings-section">
             <h2>お知らせ</h2>
-            <p class="form-hint" style="margin-bottom: 8px;">開発元からのお知らせを確認できます。</p>
+            <p class="form-hint mb-8">開発元からのお知らせを確認できます。</p>
             <label class="checkbox-label">
                 <input type="checkbox" id="setting-notify-enabled" checked>
                 お知らせを通知する
             </label>
-            <button class="btn btn-primary" id="btn-open-notification" style="margin-top: 8px;">お知らせを見る</button>
+            <button class="btn btn-primary mt-8" id="btn-open-notification">お知らせを見る</button>
         </section>
 
         <!-- アプリ情報 -->
@@ -416,7 +396,7 @@
 <!-- ============================================================ -->
 <!-- 帳票エディタ オーバーレイ -->
 <!-- ============================================================ -->
-<div id="doc-editor-overlay" class="overlay" style="display:none">
+<div id="doc-editor-overlay" class="overlay is-hidden">
     <div class="overlay-content overlay-wide">
         <div class="overlay-header">
             <h2 id="doc-editor-title">帳票編集</h2>
@@ -456,28 +436,28 @@
                     </div>
                 </div>
                 <!-- 変換元リンク -->
-                <div id="doc-source-link" class="source-link" style="display:none"></div>
+                <div id="doc-source-link" class="source-link is-hidden"></div>
             </div>
 
             <!-- カード2: 種別固有フィールド -->
             <div class="editor-card" id="doc-type-specific-fields">
-                <div id="field-valid-until" class="form-group" style="display:none">
+                <div id="field-valid-until" class="form-group is-hidden">
                     <label for="doc-valid-until">有効期限</label>
                     <input type="date" id="doc-valid-until">
                 </div>
-                <div id="field-due-date" class="form-group" style="display:none">
+                <div id="field-due-date" class="form-group is-hidden">
                     <label for="doc-due-date">支払期限</label>
                     <input type="date" id="doc-due-date">
                 </div>
-                <div id="field-delivery-date" class="form-group" style="display:none">
+                <div id="field-delivery-date" class="form-group is-hidden">
                     <label for="doc-delivery-date">納品日</label>
                     <input type="date" id="doc-delivery-date">
                 </div>
-                <div id="field-receipt-of" class="form-group" style="display:none">
+                <div id="field-receipt-of" class="form-group is-hidden">
                     <label for="doc-receipt-of">但し書き</label>
                     <input type="text" id="doc-receipt-of" placeholder="例: お食事代として">
                 </div>
-                <div id="field-payment-method" class="form-group" style="display:none">
+                <div id="field-payment-method" class="form-group is-hidden">
                     <label for="doc-payment-method">支払方法</label>
                     <select id="doc-payment-method">
                         <option value="">選択してください</option>
@@ -531,7 +511,7 @@
                         <span>合計（税込）</span>
                         <span id="summary-total">¥0</span>
                     </div>
-                    <div id="stamp-notice" class="stamp-notice" style="display:none"></div>
+                    <div id="stamp-notice" class="stamp-notice is-hidden"></div>
                 </div>
             </div>
 
@@ -566,7 +546,7 @@
 <!-- ============================================================ -->
 <!-- 帳票詳細 オーバーレイ -->
 <!-- ============================================================ -->
-<div id="doc-detail-overlay" class="overlay" style="display:none">
+<div id="doc-detail-overlay" class="overlay is-hidden">
     <div class="overlay-content overlay-wide">
         <div class="overlay-header">
             <h2 id="doc-detail-title">帳票詳細</h2>
@@ -584,7 +564,7 @@
 <!-- ============================================================ -->
 <!-- 取引先詳細 オーバーレイ -->
 <!-- ============================================================ -->
-<div id="partner-detail-overlay" class="overlay" style="display:none">
+<div id="partner-detail-overlay" class="overlay is-hidden">
     <div class="overlay-content overlay-wide">
         <div class="overlay-header">
             <h2 id="partner-detail-title">取引先詳細</h2>
@@ -601,7 +581,7 @@
 <!-- ============================================================ -->
 <!-- 品目詳細 オーバーレイ -->
 <!-- ============================================================ -->
-<div id="item-detail-overlay" class="overlay" style="display:none">
+<div id="item-detail-overlay" class="overlay is-hidden">
     <div class="overlay-content">
         <div class="overlay-header">
             <h2 id="item-detail-title">品目詳細</h2>
@@ -618,7 +598,7 @@
 <!-- ============================================================ -->
 <!-- 取引先フォーム オーバーレイ -->
 <!-- ============================================================ -->
-<div id="partner-form-overlay" class="overlay" style="display:none">
+<div id="partner-form-overlay" class="overlay is-hidden">
     <div class="overlay-content overlay-wide">
         <div class="overlay-header">
             <h2 id="partner-form-title">取引先登録</h2>
@@ -715,7 +695,7 @@
 <!-- ============================================================ -->
 <!-- 品目フォーム オーバーレイ -->
 <!-- ============================================================ -->
-<div id="item-form-overlay" class="overlay" style="display:none">
+<div id="item-form-overlay" class="overlay is-hidden">
     <div class="overlay-content">
         <div class="overlay-header">
             <h2 id="item-form-title">品目登録</h2>
@@ -782,7 +762,7 @@
 <!-- ============================================================ -->
 <!-- 確認ダイアログ -->
 <!-- ============================================================ -->
-<div id="confirm-dialog" class="overlay" style="display:none">
+<div id="confirm-dialog" class="overlay is-hidden">
     <div class="overlay-content overlay-small">
         <div class="overlay-header">
             <h2 id="confirm-title">確認</h2>

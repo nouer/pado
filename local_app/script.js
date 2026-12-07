@@ -68,6 +68,14 @@ const UNIT_OPTIONS = ['式','個','本','枚','台','セット','時間','人月
 // 続きが新しい読み書きを始めたときは減らす前に数が増えるので、0 になるのは描き終えた後だけになる
 let pendingCount = 0;
 
+// 最初は隠しておく要素は、HTML では class="is-hidden" にしてある（CSP で style 属性を使えないため）。
+// 表示の切り替えは従来どおり style.display（CSSOM。CSP に当たらない）で行うので、読み込んだ時点で
+// クラスを外して style.display = 'none' に置き換える（クラスが付いたままだと style.display = '' で出せない）
+document.querySelectorAll('.is-hidden').forEach((el) => {
+    el.style.display = 'none';
+    el.classList.remove('is-hidden');
+});
+
 function trackPending(promise) {
     pendingCount++;
     document.documentElement.dataset.pending = String(pendingCount);
@@ -424,7 +432,7 @@ function renderNumberFormatSettings() {
                     <option value="_" ${sep === '_' ? 'selected' : ''}>_</option>
                     <option value="" ${sep === '' ? 'selected' : ''}>なし</option>
                 </select>
-                <input type="number" data-type="${type}" data-field="digits" value="${digits}" min="1" max="8" style="width:48px">
+                <input type="number" data-type="${type}" data-field="digits" value="${digits}" min="1" max="8" class="number-format-digits">
                 <span class="number-format-preview" data-type="${type}"></span>
             `;
             container.appendChild(div);
@@ -803,7 +811,7 @@ async function showPartnerDetail(id) {
     let otherHtml = '';
     if (p.invoiceRegNumber) otherHtml += `<div class="detail-row"><span class="detail-label">適格請求書番号</span><span class="detail-value">${escapeHtml(p.invoiceRegNumber)}</span></div>`;
     if (p.paymentTerms) otherHtml += `<div class="detail-row"><span class="detail-label">支払条件</span><span class="detail-value">${escapeHtml(p.paymentTerms)}</span></div>`;
-    if (p.notes) otherHtml += `<div class="detail-row"><span class="detail-label">備考</span><span class="detail-value" style="white-space:pre-wrap">${escapeHtml(p.notes)}</span></div>`;
+    if (p.notes) otherHtml += `<div class="detail-row"><span class="detail-label">備考</span><span class="detail-value pre-wrap">${escapeHtml(p.notes)}</span></div>`;
     if (otherHtml) html += `<div class="doc-detail-section"><h3>その他</h3>${otherHtml}</div>`;
 
     document.getElementById('partner-detail-title').textContent = '取引先詳細';
@@ -882,13 +890,13 @@ async function loadItemList() {
 
     tbody.innerHTML = filtered.map(item => `
         <tr>
-            <td style="font-family:monospace;font-size:12px">${escapeHtml(item.itemCode || '')}</td>
+            <td class="item-code-cell">${escapeHtml(item.itemCode || '')}</td>
             <td>${escapeHtml(item.name)}</td>
-            <td style="text-align:right">${typeof item.defaultUnitPrice === 'number' ? formatYen(item.defaultUnitPrice) : '-'}</td>
+            <td class="item-price-cell">${typeof item.defaultUnitPrice === 'number' ? formatYen(item.defaultUnitPrice) : '-'}</td>
             <td>${escapeHtml(item.unit || '')}</td>
             <td><span class="tax-badge ${taxClasses[item.taxRateType] || 'tax-standard'}">${taxLabels[item.taxRateType] || '標準'}</span></td>
             <td>
-                <div style="display:flex;gap:4px">
+                <div class="item-row-actions">
                     <button class="btn btn-sm btn-secondary" data-action="item-detail" data-id="${escapeHtml(item.id)}">詳細</button>
                     <button class="btn btn-sm btn-outline-primary" data-action="item-edit" data-id="${escapeHtml(item.id)}">編集</button>
                     <button class="btn btn-sm btn-danger" data-action="item-delete" data-id="${escapeHtml(item.id)}">削除</button>
@@ -1370,7 +1378,7 @@ function addLineItem(data) {
     const tr = document.createElement('tr');
     tr.dataset.lineId = (data && data.id) ? data.id : ('new_' + lineItemCounter);
     tr.innerHTML = `
-        <td class="col-no" style="text-align:center">${lineItemCounter}</td>
+        <td class="col-no text-center">${lineItemCounter}</td>
         <td class="col-item">
             <input type="text" class="line-name" value="${escapeHtml((data && data.name) || '')}" placeholder="品目名" list="item-datalist">
         </td>
@@ -1874,15 +1882,15 @@ async function printDocument(id) {
     window.print();
 }
 
-function buildSealHtml(seller, displaySettings, sizeOverride) {
+function buildSealHtml(seller, displaySettings, sizeClass) {
     if (!displaySettings.showSeal || !seller.sealText) return '';
     const formatted = formatSealText(seller.sealText, seller.sealWrapCount || 0);
     const isWrapped = formatted.includes('\n');
-    const styles = [];
-    if (sizeOverride) styles.push(sizeOverride);
-    if (isWrapped) styles.push('letter-spacing:0px');
-    const styleAttr = styles.length ? ` style="${styles.join(';')}"` : '';
-    return `<span class="print-seal"${styleAttr}>${escapeHtml(formatted).replace(/\n/g, '<br>')}</span>`;
+    // 見た目はクラスで切り替える（CSP の style-src に 'unsafe-inline' を入れないので style 属性は使えない）
+    const classes = ['print-seal'];
+    if (sizeClass) classes.push(sizeClass);
+    if (isWrapped) classes.push('print-seal--wrapped');
+    return `<span class="${classes.join(' ')}">${escapeHtml(formatted).replace(/\n/g, '<br>')}</span>`;
 }
 
 function generateA4PrintHtml(doc, displaySettings) {
@@ -1973,16 +1981,16 @@ function generateA4PrintHtml(doc, displaySettings) {
         </div>
         <table class="print-detail-table">
             <thead><tr>
-                <th style="width:30px">No</th>
+                <th class="pcol-no">No</th>
                 <th>品目名</th>
-                <th style="width:60px">数量</th>
-                <th style="width:40px">単位</th>
-                <th style="width:80px">単価</th>
-                <th style="width:90px">金額</th>
+                <th class="pcol-qty">数量</th>
+                <th class="pcol-unit">単位</th>
+                <th class="pcol-price">単価</th>
+                <th class="pcol-amount">金額</th>
             </tr></thead>
             <tbody>${lineRows}</tbody>
         </table>
-        ${(summary.taxDetails || []).some(d => d.rateType === 'reduced') ? '<div style="font-size:8pt;color:#666;margin-bottom:8px">※ 軽減税率対象品目</div>' : ''}
+        ${(summary.taxDetails || []).some(d => d.rateType === 'reduced') ? '<div class="print-reduced-note">※ 軽減税率対象品目</div>' : ''}
         <div class="print-tax-summary">
             <table>
                 <tr><td>小計（税抜）</td><td class="text-right">${formatCurrency(summary.subtotal)}</td></tr>
@@ -2003,7 +2011,7 @@ function generateReceiptPrintHtml(doc, displaySettings) {
         formatDateJapanese(doc.issueDate) : (doc.issueDate || '');
     const summary = doc.taxSummary || { subtotal: 0, totalTax: 0, total: 0 };
 
-    const sealHtml = buildSealHtml(seller, displaySettings, 'width:36px;height:36px;font-size:8pt');
+    const sealHtml = buildSealHtml(seller, displaySettings, 'print-seal--small');
 
     // 税内訳（税率別）
     const taxDetails = summary.taxDetails || [];
@@ -2125,17 +2133,17 @@ async function showDocDetail(id) {
 
         html += `<div class="doc-detail-section">
             <h3>明細</h3>
-            <div style="overflow-x:auto">
+            <div class="scroll-x">
             <table class="doc-detail-table">
                 <thead><tr>
-                    <th style="width:36px">No</th>
+                    <th class="dcol-no">No</th>
                     <th>品目名</th>
                     <th>摘要</th>
-                    <th style="width:60px;text-align:right">数量</th>
-                    <th style="width:50px;text-align:center">単位</th>
-                    <th style="width:80px;text-align:right">単価</th>
-                    <th style="width:60px;text-align:center">税区分</th>
-                    <th style="width:90px;text-align:right">金額</th>
+                    <th class="dcol-qty text-right">数量</th>
+                    <th class="dcol-unit text-center">単位</th>
+                    <th class="dcol-price text-right">単価</th>
+                    <th class="dcol-tax text-center">税区分</th>
+                    <th class="dcol-amount text-right">金額</th>
                 </tr></thead>
                 <tbody>${lineRows}</tbody>
             </table>
@@ -2164,7 +2172,7 @@ async function showDocDetail(id) {
     if (doc.notes) {
         html += `<div class="doc-detail-section">
             <h3>備考</h3>
-            <div style="font-size:13px;white-space:pre-wrap">${escapeHtml(doc.notes)}</div>
+            <div class="detail-notes pre-wrap">${escapeHtml(doc.notes)}</div>
         </div>`;
     }
 

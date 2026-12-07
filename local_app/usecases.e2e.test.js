@@ -11,6 +11,8 @@ const fs = require('fs');
 const http = require('http');
 // script.js のどこまでが動いたかを記録する（scripts/test.sh の最後に集計する）
 const coverage = require('../tools/e2e_coverage');
+// CSP の違反が1件でもあれば、そのテストを失敗にする
+const csp = require('../tools/csp_guard');
 
 describe('Usecase E2E Test: Pado App', () => {
     let browser;
@@ -25,6 +27,10 @@ describe('Usecase E2E Test: Pado App', () => {
     beforeEach(() => {
         testCount++;
         console.log(`[${testCount}] ${expect.getState().currentTestName}`);
+    });
+
+    afterEach(() => {
+        csp.expectNone(page, expect.getState().currentTestName);
     });
 
     beforeAll(async () => {
@@ -55,6 +61,7 @@ describe('Usecase E2E Test: Pado App', () => {
         });
         page = await browser.newPage();
         await coverage.start(page);
+        await csp.attach(page);
         await page.setViewport({ width: 1280, height: 800 });
 
         // Docker ヘッドレス Chrome では page.click() のマウスイベントが

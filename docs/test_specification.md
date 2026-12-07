@@ -638,6 +638,19 @@ E2E は固定の時間を待たない。画面の状態・トーストの文言�
 
 配信ファイルを変えたのに `sw.js` の版を上げ忘れていないかは、`scripts/test.sh` の「Service Worker の版」の段（`tools/check_sw_version.js check`）が見る。
 
+### 3.15 CSP（`csp.e2e.test.js` と全 E2E）
+
+全 E2E（e2e・security・decisions・update・csp・usecases）は、ページの `securitypolicyviolation` とコンソールの「Refused to …／Content Security Policy」を集め（`tools/csp_guard.js`）、1件でも出たらそのテストを失敗にする。
+
+| ID | 項目 | 手順 | 期待結果 |
+|----|------|------|---------|
+| CSP-001 | 配信の CSP | `vercel.json` の値と、nginx がアプリ・文書・CSS・sw.js に返す CSP を比べる | `style-src 'self'` で `unsafe-inline` を含まず、nginx も全ファイルで同じ値 |
+| CSP-002 | 全画面 | 375・1280px で、4つのタブ・帳票の編集（新規・既存）・詳細・削除の確認・取引先と品目の登録と詳細・更新のバナー・トースト・印刷（A4・領収書）を、それぞれ新しいコンテキストで開く | CSP の違反が無い |
+| CSP-003 | 配る HTML | 375・1280px でマニュアル・紹介・お知らせ・ユースケース紹介を開く | CSP の違反が無い。`<style>` 要素が無く、外の CSS が読み込まれている |
+| CSP-004 | 書き方の検査 | 配る HTML と script.js を読む | `<style>`・`style` 属性・JS の組み立てる `style=`・`setAttribute('style')` が無い |
+
+書き換えの前後の見た目は、`tools/screens.js`（上の場面と文書の HTML を 375・1280px で撮る）と `tools/compare_screens.js`（pixelmatch で画素を比べる）で比べる。
+
 ## 4. ユースケースE2Eテスト仕様
 
 テスト対象: `usecases.e2e.test.js`（ワークフロー結合テスト）

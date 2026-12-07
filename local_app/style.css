@@ -1,4 +1,27 @@
 /* ============================================================
+   最初の描画に要る分（以前は index.html の <style> に置いていた。CSP で style 要素を使えないためここへ移した。
+   このファイルの先頭に置き、後ろの規則が同じ詳細度で上書きする順は以前と同じ）
+   ============================================================ */
+:root{--primary:#1e40af;--primary-light:#dbeafe;--primary-dark:#1e3a8a;--primary-hover:#1d4ed8;--gray-50:#f9fafb;--gray-100:#f3f4f6;--gray-200:#e5e7eb;--gray-300:#d1d5db;--gray-400:#9ca3af;--gray-500:#6b7280;--gray-600:#4b5563;--gray-700:#374151;--gray-800:#1f2937;--radius:8px;--shadow:0 1px 3px rgba(0,0,0,0.1),0 1px 2px rgba(0,0,0,0.06)}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Hiragino Sans','Noto Sans JP',sans-serif;font-size:14px;line-height:1.6;color:var(--gray-800);background:var(--gray-50);-webkit-font-smoothing:antialiased}
+.app-header{background:var(--primary);color:#fff;padding:12px 16px;position:sticky;top:0;z-index:50;box-shadow:var(--shadow);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.app-header h1{font-size:18px;font-weight:700;display:flex;align-items:baseline;gap:8px;margin-left:30px}
+.header-subtitle{font-size:13px;font-weight:400;opacity:.85}
+.tab-nav{display:flex;background:#fff;border-bottom:2px solid var(--gray-200);position:sticky;top:46px;z-index:40}
+.tab-btn{flex:1;padding:10px 4px;border:none;background:none;font-size:13px;font-weight:500;color:var(--gray-500);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-2px;transition:color .2s,border-color .2s}
+.tab-btn.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
+.tab-content{display:none;padding:12px;max-width:960px;margin:0 auto}
+.tab-content.active{display:block}
+.sub-tab-nav{display:flex;gap:2px;padding:8px 12px;background:var(--gray-50);border-bottom:1px solid var(--gray-200);overflow-x:auto;-webkit-overflow-scrolling:touch}
+.sub-tab-btn{padding:6px 12px;border:1px solid var(--gray-200);background:#fff;border-radius:20px;font-size:12px;color:var(--gray-600);cursor:pointer;white-space:nowrap;transition:all .2s}
+.sub-tab-btn.active{background:var(--primary);border-color:var(--primary);color:#fff}
+.loading-spinner{display:flex;justify-content:center;align-items:center;padding:48px 0}
+.loading-spinner::after{content:'';width:36px;height:36px;border:3px solid var(--gray-200);border-top-color:var(--primary);border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+body[data-app-ready="true"] .loading-spinner{display:none}
+
+/* ============================================================
    Pado - 帳票管理アプリ スタイルシート
    カラーテーマ: ブルーグレー (#1e40af)
    ============================================================ */
@@ -405,6 +428,8 @@ body.overlay-open .toast {
 body.overlay-open .toast:not(.clickable) { pointer-events: none; }
 body.overlay-open .toast-close,
 body.overlay-open .toast-action { pointer-events: auto; }
+/* 3秒で消える成功の知らせは閉じる必要が無いので、閉じるボタンも通す（下の欄を押したつもりで閉じない） */
+body.overlay-open .toast.success .toast-close { pointer-events: none; }
 .toast.clickable { cursor: pointer; }
 .toast.clickable:hover { filter: brightness(0.95); }
 
@@ -1359,3 +1384,39 @@ body.overlay-open .toast-action { pointer-events: auto; }
         border-top: 1px solid #ccc;
     }
 }
+
+/* ============================================================
+   style 属性から移したもの（CSP の style-src に 'unsafe-inline' を入れない）
+   ============================================================ */
+.is-hidden { display: none; }
+.text-center { text-align: center; }
+.text-danger { color: var(--danger); }
+.pre-wrap { white-space: pre-wrap; }
+.mt-8 { margin-top: 8px; }
+.mb-8 { margin-bottom: 8px; }
+.scroll-x { overflow-x: auto; }
+.sample-data-message { margin-top: 0.5rem; }
+/* .number-format-item input の幅より強くする（以前は style 属性で上書きしていた） */
+.number-format-item input.number-format-digits { width: 48px; }
+/* .item-table td より強くする（以前は style 属性で上書きしていた） */
+.item-table td.item-code-cell { font-family: monospace; font-size: 12px; }
+.item-table td.item-price-cell { text-align: right; }
+.item-row-actions { display: flex; gap: 4px; }
+.detail-notes { font-size: 13px; }
+/* 帳票の詳細の明細の列幅 */
+.dcol-no { width: 36px; }
+.dcol-qty { width: 60px; }
+.dcol-unit { width: 50px; }
+.dcol-price { width: 80px; }
+.dcol-tax { width: 60px; }
+.dcol-amount { width: 90px; }
+/* 印刷（A4）の明細の列幅 */
+.pcol-no { width: 30px; }
+.pcol-qty { width: 60px; }
+.pcol-unit { width: 40px; }
+.pcol-price { width: 80px; }
+.pcol-amount { width: 90px; }
+.print-reduced-note { font-size: 8pt; color: #666; margin-bottom: 8px; }
+/* 角印: 領収書は小さく、折り返したときは字間を詰めない */
+.print-seal.print-seal--small { width: 36px; height: 36px; font-size: 8pt; }
+.print-seal.print-seal--wrapped { letter-spacing: 0px; }

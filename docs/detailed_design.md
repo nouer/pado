@@ -279,7 +279,7 @@
 | 関数 | `showToast(text, type)` |
 | 成功通知 | 3秒後に自動消去 |
 | エラー通知 | 手動クローズ（×ボタン） |
-| 表示位置 | 画面の下側の中央（下端から `--toast-bottom` 16px＋端末の安全域）。上には題名・タブ・トップへ戻るボタンがあり、上に出すとどの幅でもかぶるため（2026-12-07）。上に重なる画面（`.overlay`）を開いているあいだは `<body>` に `overlay-open` を付け（`initOverlayWatch` が overlay の style・class・hidden の変化を見る）、トーストを `--toast-bottom-over-overlay`（112px）まで上げて、開いている画面の下端の保存・キャンセルのボタンにかぶらないようにする。このあいだトーストは押す操作を下の欄へ通し（`pointer-events: none`）、閉じるボタンと「もう一度試す」だけを受ける。押すとお知らせを開くトースト（`.clickable`）は通さない。幅は `min-width: min(280px, 100% - 104px)`・`max-width: min(90%, 100% - 104px)` |
+| 表示位置 | 画面の下側の中央（下端から `--toast-bottom` 16px＋端末の安全域）。上には題名・タブ・トップへ戻るボタンがあり、上に出すとどの幅でもかぶるため（2026-12-07）。上に重なる画面（`.overlay`）を開いているあいだは `<body>` に `overlay-open` を付け（`initOverlayWatch` が overlay の style・class・hidden の変化を見る）、トーストを `--toast-bottom-over-overlay`（112px）まで上げて、開いている画面の下端の保存・キャンセルのボタンにかぶらないようにする。このあいだトーストは押す操作を下の欄へ通し（`pointer-events: none`）、閉じるボタンと「もう一度試す」だけを受ける。押すとお知らせを開くトースト（`.clickable`）は通さない。3秒で消える成功の知らせ（`.success`）は閉じるボタンも通す。幅は `min-width: min(280px, 100% - 104px)`・`max-width: min(90%, 100% - 104px)` |
 
 ### 4.9 帳票詳細表示
 
@@ -700,11 +700,13 @@ DB の読み書き（`openDB`・`runWriteTx`・`getFromStore`・`getAllFromStore
 
 | ヘッダー | 値 |
 |---------|-----|
-| Content-Security-Policy | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'` |
+| Content-Security-Policy | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'` |
 | X-Content-Type-Options | `nosniff` |
 | Referrer-Policy | `no-referrer` |
 | X-Frame-Options | `DENY` |
 | Permissions-Policy | `camera=(), microphone=(), geolocation=()` |
+
+`style-src` に `'unsafe-inline'` を入れない（2026-12-07）。HTML の `style` 属性・`<style>` 要素、JS が組み立てる HTML の `style` 属性、`setAttribute('style', …)` は使わず、見た目は `style.css`（文書の HTML は `docs.css`、お知らせは `notify.css`）のクラスで付ける。最初に隠しておく要素は `class="is-hidden"` にし、`script.js` が読み込んだ時点で `style.display = 'none'` に置き換える（表示の切り替えは従来どおり `el.style.display`。CSSOM なので CSP に当たらない）。文書の HTML（マニュアル・紹介・ユースケース紹介）は `scripts/md-to-html.py` が `docs.css` を参照する形で作り、同じディレクトリに `docs.css` も書く。E2E は全テストで CSP の違反（`securitypolicyviolation` とコンソールの Refused）を集め、1件でも出たらそのテストを失敗にする（`tools/csp_guard.js`）。
 
 テストのファイル（`*.test.js`・`*.spec.js`）は、本番では `vercel.json` の redirects で `/` へ送り、nginx では 404 を返す。`.vercelignore` は本番で効かなかったため使わない。
 

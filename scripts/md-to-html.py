@@ -331,7 +331,7 @@ def markdown_to_html(md_file: str, html_file: str, images_dir: str = 'docs-image
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Pado 帳票管理">
 <link rel="icon" href="/icons/favicon-32.png" type="image/png">
-<style>{CSS_STYLES}</style>
+<link rel="stylesheet" href="docs.css">
 </head>
 <body>
 <div class="container">
@@ -343,6 +343,8 @@ def markdown_to_html(md_file: str, html_file: str, images_dir: str = 'docs-image
 
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(full_html, encoding='utf-8')
+    # 見た目は同じディレクトリの docs.css に置く（CSP の style-src に 'unsafe-inline' を入れないので <style> は使えない）
+    (html_path.parent / 'docs.css').write_text(CSS_STYLES.lstrip('\n'), encoding='utf-8')
 
     return str(html_path)
 

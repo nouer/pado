@@ -13,6 +13,8 @@ const http = require('http');
 // script.js のどこまでが動いたかを記録する（scripts/test.sh の最後に集計する）
 const coverage = require('../tools/e2e_coverage');
 const { installManualClock: installRetryClock } = require('../tools/e2e_helpers');
+// CSP の違反が1件でもあれば、そのテストを失敗にする
+const csp = require('../tools/csp_guard');
 
 const BASE_URL = `http://${process.env.E2E_APP_HOST || 'pado-app'}:80`;
 const VERCEL_JSON = JSON.parse(fs.readFileSync(path.join(__dirname, 'vercel.json'), 'utf-8'));
@@ -93,6 +95,10 @@ describe('セキュリティ・不具合修正 E2E', () => {
     let page;
     let pageErrors;
     let cspViolations;
+    // CSP の違反を見るページ（主ページと、テストが開いた別タブ）。afterEach でまとめて確かめる
+    const cspPages = [];
+    /** 別タブなど追加で開いたページも CSP の違反を見る */
+    const watchCsp = async (p) => { await csp.attach(p); cspPages.push(p); return p; };
     let swap;
 
     jest.setTimeout(120000);
@@ -124,9 +130,11 @@ describe('セキュリティ・不具合修正 E2E', () => {
 
     afterEach(async () => {
         // 閉じるときの失敗（ブラウザ側で既に破棄済みなど）で次のテストを落とさない
+        const violations = cspPages.splice(0).flatMap(p => csp.take(p));
         await coverage.save(page, 'security');
         if (context) await context.close().catch(e => console.warn('context.close:', e.message));
         context = null;
+        if (violations.length > 0) throw new Error(`CSP の違反が ${violations.length} 件ありました:\n${violations.join('\n')}`);
     });
 
     /**
@@ -144,6 +152,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
             .catch(async () => { await sleep(500); return browser.createIncognitoBrowserContext(); });
         page = await context.newPage();
         await coverage.start(page);
+        await watchCsp(page);
         page.setDefaultTimeout(20000);
         await page.setViewport({ width: 1280, height: 900 });
         pageErrors = [];
@@ -726,7 +735,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
         await (await page.$('#import-file')).uploadFile(file);
         await waitConfirm();
         // 別タブで取引先を消す
-        const other = await context.newPage();
+        const other = await watchCsp(await context.newPage());
         await other.goto(`${BASE_URL}/manifest.json`);
         await other.evaluate(() => new Promise((resolve) => {
             const r = indexedDB.open('PadoDB');
@@ -830,7 +839,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
 
     /** 別のタブ（同じコンテキストの別ページ）で IndexedDB のレコードを消す */
     async function deleteInOtherTab(store, id) {
-        const other = await context.newPage();
+        const other = await watchCsp(await context.newPage());
         try {
             await other.goto(`${BASE_URL}/manifest.json`);
             await other.evaluate((s, key) => new Promise((resolve, reject) => {
@@ -1364,7 +1373,7 @@ describe('セキュリティ・不具合修正 E2E', () => {
         expect(await buildText()).toBe(oldBuild);
 
         // 別のタブで開くと、待機している版があるので起動時にバナーが出る
-        const page2 = await context.newPage();
+        const page2 = await watchCsp(await context.newPage());
         await coverage.start(page2);
         page2.setDefaultTimeout(20000);
         const page2Errors = [];

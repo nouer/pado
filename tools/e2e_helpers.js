@@ -14,6 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const coverage = require('./e2e_coverage');
+const csp = require('./csp_guard');
 
 const BASE_URL = `http://${process.env.E2E_APP_HOST || 'pado-app'}:80`;
 
@@ -42,10 +43,13 @@ function createHarness({ label }) {
         if (h.browser) await h.browser.close();
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) { /* 無視 */ }
     };
+    /** テストの後始末。CSP の違反が1件でもあれば、閉じた後にそのテストを失敗にする */
     h.closeContext = async () => {
+        const violations = csp.take(h.page);
         await coverage.save(h.page, label);
         if (h.context) await h.context.close().catch(e => console.warn('context.close:', e.message));
         h.context = null;
+        if (violations.length > 0) throw new Error(`CSP の違反が ${violations.length} 件ありました:\n${violations.join('\n')}`);
     };
     h.writeTmp = (name, content) => {
         const file = path.join(tmpDir, name);
@@ -67,6 +71,7 @@ function createHarness({ label }) {
         const page = await h.context.newPage();
         h.page = page;
         await coverage.start(page);
+        await csp.attach(page);
         page.setDefaultTimeout(20000);
         await page.setViewport(viewport);
         h.pageErrors = [];

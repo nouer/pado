@@ -19,6 +19,8 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { startVersionServer } = require('../tools/version_server');
+// 配った版の CSP の違反が1件でもあれば、そのテストを失敗にする
+const csp = require('../tools/csp_guard');
 
 const CURRENT_DIR = __dirname;
 const VERSIONS_DIR = process.env.E2E_VERSIONS_DIR || path.join(__dirname, '..', 'e2e-versions');
@@ -62,11 +64,14 @@ describe('アップデート E2E（古い版→新しい版）', () => {
     jest.setTimeout(180000);
     let server;
     const browsers = [];
+    const trackedPages = [];
 
     beforeAll(async () => { server = await startVersionServer(CURRENT_DIR); });
     afterEach(async () => {
+        const violations = trackedPages.splice(0).flatMap(p => csp.take(p));
         while (browsers.length) await browsers.pop().close().catch(() => {});
         server.setDown(false);
+        if (violations.length > 0) throw new Error(`CSP の違反が ${violations.length} 件ありました:\n${violations.join('\n')}`);
     });
     afterAll(async () => {
         if (server) await server.close();
@@ -90,6 +95,8 @@ describe('アップデート E2E（古い版→新しい版）', () => {
     async function openTracked(browser, labels) {
         const page = await browser.newPage();
         page.setDefaultTimeout(30000);
+        await csp.attach(page);
+        trackedPages.push(page);
         const rec = { files: {}, navigations: 0, errors: [], csp: [] };
         page.on('framenavigated', (f) => { if (f === page.mainFrame()) rec.navigations++; });
         page.on('pageerror', (e) => rec.errors.push(e.message));

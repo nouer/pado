@@ -407,6 +407,14 @@ describe('依頼者の決定 E2E', () => {
                     return { hitToast: !!hit.closest('#toast'), closeOnTop: document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2).id };
                 });
                 expect(passThrough).toEqual({ hitToast: false, closeOnTop: 'toast-close' });
+                // 3秒で消える成功の知らせは、閉じるボタンも下の欄へ通す
+                await h.page.evaluate(() => showToast('保存しました', 'success'));
+                const successClose = await h.page.evaluate(() => {
+                    const c = document.getElementById('toast-close').getBoundingClientRect();
+                    return !!document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2).closest('#toast');
+                });
+                expect(successClose).toBe(false);
+                await h.page.evaluate((t) => showToast(t, 'error'), LONG);
                 // 編集画面を閉じると、トーストは画面の下端へ戻る
                 await h.click('#btn-close-doc-editor');
                 await h.page.waitForFunction(() => getComputedStyle(document.getElementById('doc-editor-overlay')).display === 'none', { polling: 50 });
