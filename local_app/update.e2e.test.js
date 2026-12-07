@@ -3,7 +3,7 @@
  *
  * ほかの E2E は毎回まっさらなブラウザで動くので、「古い版を入れた端末が新しい版に移る」流れを確かめていなかった。
  * ここでは本番と同じ形の配信（tools/version_server.js。Vercel と同じヘッダー・Cache-Control・ETag）で、
- *   1. 以前の版（scripts/prepare_old_versions.sh が git から取り出した直近の版。.e2e-versions/）を配り、
+ *   1. 以前の版（scripts/prepare_old_versions.sh が git から取り出した、本番へ出したことのある版。.e2e-versions/）を配り、
  *      同じプロファイル（userDataDir）で開いて Service Worker とキャッシュを入れ、データも入れる
  *   2. 配信を今の版に替え、開き直す・タブを戻す・「更新を確認」を押す・2つのタブ・つながらないとき、の各場面で
  *      バナー・再読込・表示される版・読み込んだファイル（新旧が混ざっていないか）・データを確かめる
@@ -27,6 +27,12 @@ const VERSIONS_DIR = process.env.E2E_VERSIONS_DIR || path.join(__dirname, '..', 
 const TRACKED = ['/index.html', '/script.js', '/style.css', '/version.js', '/pado.calc.js'];
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'pado-update-'));
 
+/** 「今すぐ更新」を押してから新しい版の画面が使えるようになるまでの期限 */
+const UPDATE_DEADLINE_MS = 10000;
+/** 新しい Service Worker が installed から有効（activated）になるまでの期限 */
+const ACTIVATE_DEADLINE_MS = 10000;
+/** スマホの画面の大きさ（お知らせのトーストが2行になり、上に出す版では案内に重なる幅） */
+const PHONE = { width: 390, height: 844 };
 const sha1 = (buf) => crypto.createHash('sha1').update(buf).digest('hex');
 
 /** 以前の版の一覧（新しい順）。無ければテストを失敗にする（黙って飛ばさない） */
@@ -59,6 +65,11 @@ function labelsOf(versions) {
     return labels;
 }
 const buildTimeOf = (dir) => fs.readFileSync(path.join(dir, 'version.js'), 'utf-8').match(/buildTime: "([^"]*)"/)[1];
+/**
+ * その版のトーストが画面の上（top: 16px）に出るか。1b97a41 より前の版（本番では 1a19cfd まで）は上に出し、
+ * スマホの幅では2行になったお知らせのトーストが、案内の「今すぐ更新」を覆う
+ */
+const toastOnTop = (dir) => /\.toast \{[^}]*\btop: 16px/.test(fs.readFileSync(path.join(dir, 'style.css'), 'utf-8'));
 
 describe('アップデート E2E（古い版→新しい版）', () => {
     jest.setTimeout(180000);
@@ -107,8 +118,11 @@ describe('アップデート E2E（古い版→新しい版）', () => {
             if (!TRACKED.includes(p) || url.search) return;
             try { rec.files[p] = labels[sha1(await res.buffer())] || '不明'; } catch (e) { rec.files[p] = '読めない'; }
         });
-        // お知らせ・印刷の別タブを開かない
-        await page.evaluateOnNewDocument(() => { window.open = () => null; });
+        // お知らせ・印刷の別タブを開かない（開こうとした URL は window.__opened に残す）
+        await page.evaluateOnNewDocument(() => {
+            window.__opened = [];
+            window.open = (url) => { window.__opened.push(String(url)); return null; };
+        });
         return { page, rec };
     }
     const waitReady = (page) => page.waitForFunction(() => document.body && document.body.dataset.appReady === 'true', { polling: 100 });
@@ -133,13 +147,33 @@ describe('アップデート E2E（古い版→新しい版）', () => {
                 q.onsuccess = () => { r.result.close(); resolve(q.result ? q.result.name : null); };
             };
             r.onerror = () => resolve('開けない');
+        }),
+        documents: await new Promise((resolve) => {
+            const r = indexedDB.open('PadoDB');
+            r.onsuccess = () => {
+                const q = r.result.transaction('documents').objectStore('documents').count();
+                q.onsuccess = () => { r.result.close(); resolve(q.result); };
+            };
+            r.onerror = () => resolve(-1);
         })
     }));
+    /** 要素の真ん中を押したとき、その要素（か中の要素）に当たるか。ほかの要素に覆われていれば、当たった要素の名前 */
+    const hitOf = (page, sel) => page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return hit && (hit === el || el.contains(hit)) ? 'ok' : (hit ? `${hit.tagName}#${hit.id}.${hit.className}` : null);
+    }, sel);
+    /** 起動時の開発元のお知らせのトースト（押すとお知らせを開く）が出るまで待つ */
+    const waitNoticeToast = (page) => page.waitForFunction(() => {
+        const t = document.getElementById('toast');
+        return t.classList.contains('clickable') && getComputedStyle(t).display !== 'none';
+    }, { polling: 100 });
     /** 読み込んだファイルごとに、name の版の中身なら name、違えば実際の版の名前（失敗したときに何が混ざったか読める） */
     const filesAs = (rec, name) => Object.fromEntries(TRACKED.map(f => [f, (rec.files[f] || '読んでいない').split('|').includes(name) ? name : rec.files[f] || '読んでいない']));
     const allOf = (name) => Object.fromEntries(TRACKED.map(f => [f, name]));
 
-    /** 古い版を配って新しいプロファイルで開き、Service Worker が受け持つまで待ち、データを入れる */
+    /** 古い版を配って新しいプロファイルで開き、Service Worker が受け持つまで待ち、データを入れる（空の端末なのでサンプルも入る） */
     async function installVersion(version, labels) {
         const profile = fs.mkdtempSync(path.join(TMP, 'profile-'));
         server.setRoot(version.dir);
@@ -160,13 +194,17 @@ describe('アップデート E2E（古い版→新しい版）', () => {
         return { profile, browser, page, rec };
     }
 
-    /** バナーの「更新」を押し、1回だけ再読み込みして新しい版で起動するのを確かめる */
-    async function applyAndCheck(page, rec, to) {
+    /**
+     * バナーの「更新」を押し、1回だけ再読み込みして新しい版で起動するのを確かめる
+     * @param {{real?: boolean}} [opts] real: 本物のマウスで座標を押す（覆われていればその要素に当たる）。既定は要素の click()
+     */
+    async function applyAndCheck(page, rec, to, opts = {}) {
         const before = rec.navigations;
         rec.files = {};
+        const started = Date.now();
         await Promise.all([
-            page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
-            page.evaluate(() => document.getElementById('update-banner-btn').click())
+            page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: opts.real ? UPDATE_DEADLINE_MS : 30000 }),
+            opts.real ? page.click('#update-banner-btn') : page.evaluate(() => document.getElementById('update-banner-btn').click())
         ]);
         await waitReady(page);
         await waitSwSettled(page);
@@ -178,6 +216,8 @@ describe('アップデート E2E（古い版→新しい版）', () => {
         expect(st.caches).toHaveLength(1);
         expect(st.partner).toBe('更新前の取引先');
         expect(await bannerShown(page)).toBe(false);
+        expect(Date.now() - started).toBeLessThan(UPDATE_DEADLINE_MS);
+        return st;
     }
 
     const scenarios = () => {
@@ -266,6 +306,42 @@ describe('アップデート E2E（古い版→新しい版）', () => {
                 await waitBanner(page);
                 await applyAndCheck(page, rec, to);
             });
+
+            test(`UPG-007: ${from.name} の端末（サンプルあり）を、お知らせのトーストを止めずにスマホの幅で開き直し、本物のクリックで案内を押すと ${to.name} へ移る。トーストが案内を覆う版では1回目でお知らせが開いてトーストが閉じ、2回目で移る`, async () => {
+                const inst = await installVersion(from, labels);
+                const documents = (await pageState(inst.page)).documents;
+                expect(documents).toBeGreaterThan(0);
+                await closeBrowser(inst.browser);
+
+                server.setRoot(to.dir);
+                const browser = await launch(inst.profile);
+                const { page, rec } = await openTracked(browser, labels);
+                await page.setViewport(PHONE);
+                await page.goto(server.url, { waitUntil: 'domcontentloaded' });
+                await waitReady(page);
+                await waitNoticeToast(page);
+                await waitBanner(page);
+                await page.evaluate(() => window.scrollTo(0, 0));
+                const covered = (await hitOf(page, '#update-banner-btn')) !== 'ok';
+                // トーストを上に出す版（古い版の CSS は端末に残っていて直せない）だけが覆う。今の版は覆わない
+                expect({ covered }).toEqual({ covered: toastOnTop(from.dir) });
+                if (covered) {
+                    // 1回目はトーストに当たる。お知らせを開き、トーストが閉じる。読み直さない（強制の読み直しはしない）
+                    const before = rec.navigations;
+                    await page.click('#update-banner-btn');
+                    await page.waitForFunction(() => getComputedStyle(document.getElementById('toast')).display === 'none', { polling: 50 });
+                    expect(await page.evaluate(() => window.__opened)).toEqual(['/notify.html']);
+                    expect(rec.navigations).toBe(before);
+                    expect(await page.evaluate(() => window.APP_INFO.buildTime)).toBe(buildTimeOf(from.dir));
+                    expect(await hitOf(page, '#update-banner-btn')).toBe('ok');
+                }
+                // 押したのは案内で、お知らせは開いていない（移った後の画面では記録が消えるので、押す前の画面で見る）
+                const opened = await page.evaluate(() => window.__opened.length);
+                await applyAndCheck(page, rec, to, { real: true });
+                expect(opened).toBe(covered ? 1 : 0);
+                expect((await pageState(page)).documents).toBe(documents);
+                expect(rec.errors).toEqual([]);
+            });
         });
     }
 
@@ -314,5 +390,77 @@ describe('アップデート E2E（古い版→新しい版）', () => {
         await applyAndCheck(b.page, b.rec, next);
         await waitBanner(a.page);
         await applyAndCheck(a.page, a.rec, next);
+    });
+
+    // 案内は題名（ヘッダー）の下に出る。下へスクロールしても、案内が題名・タブを覆わず、案内も覆われない
+    // （以前は案内を top: 44px に決め打ちで止めていて、高さ 50px 前後の題名の下端と、その下のタブを丸ごと覆っていた）
+    for (const viewport of [PHONE, { width: 320, height: 568 }, { width: 1280, height: 600 }]) {
+        test(`UPG-008: ${viewport.width}px で案内が出たまま設定の下までスクロールしても、題名・使い方・タブ・案内のボタンが互いに覆われず、本物のクリックで次の版へ移る`, async () => {
+            const current = { name: 'current', dir: CURRENT_DIR };
+            const next = SCENARIOS[SCENARIOS.length - 1].to;
+            const labels = labelsOf([current, next]);
+            const { page, rec } = await installVersion(current, labels);
+            await page.setViewport(viewport);
+            server.setRoot(next.dir);
+            await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+            await waitBanner(page);
+            // トーストは下に出るので、ここでは閉じておく（位置関係だけを見る）
+            await page.evaluate(() => { document.getElementById('toast').style.display = 'none'; });
+            await page.evaluate(() => document.querySelector('[data-tab="settings"]').click());
+            await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+            expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+            const rects = await page.evaluate(() => Object.fromEntries(['.app-header', '#update-banner', '#main-tab-nav'].map((sel) => {
+                const r = document.querySelector(sel).getBoundingClientRect();
+                return [sel, { top: Math.round(r.top), bottom: Math.round(r.bottom) }];
+            })));
+            // 上から題名・案内・タブの順に、重ならずに並ぶ
+            expect(rects['.app-header'].top).toBe(0);
+            expect(rects['#update-banner'].top).toBeGreaterThanOrEqual(rects['.app-header'].bottom);
+            expect(rects['#main-tab-nav'].top).toBeGreaterThanOrEqual(rects['#update-banner'].bottom);
+            const hits = {};
+            for (const sel of ['#update-banner-btn', '#update-banner-close', '#header-manual-link',
+                '[data-tab="documents"]', '[data-tab="partners"]', '[data-tab="items"]', '[data-tab="settings"]']) {
+                hits[sel] = await hitOf(page, sel);
+            }
+            expect(Object.values(hits).every(v => v === 'ok') ? 'ok' : hits).toBe('ok');
+            await applyAndCheck(page, rec, next, { real: true });
+        });
+    }
+
+    // 新しい SW が installed になった瞬間に画面を読み直す（利用者の再読込・別の画面への移動）と、Chrome は止めかけた古い SW を
+    // 起こし直す。smrm（install の中で skipWaiting する作り）では、ここで古い SW の待ち時間（約30秒）まで新しい SW が
+    // 有効にならなかった。pado は案内を押して SKIP_WAITING を送るまで待機させる作りで、押せばすぐ有効になる（2026-12-07 に CDP で確かめた）
+    test('UPG-009: 次の版の SW が installed になった瞬間に読み直しても、待機のまま案内が出て、本物のクリックで押すと期限内に有効になり次の版へ移る（3回）', async () => {
+        const current = { name: 'current', dir: CURRENT_DIR };
+        const next = SCENARIOS[SCENARIOS.length - 1].to;
+        const labels = labelsOf([current, next]);
+        for (let round = 0; round < 3; round++) {
+            server.setRoot(current.dir);
+            const { browser, page, rec } = await installVersion(current, labels);
+            server.setRoot(next.dir);
+            const reloaded = page.waitForNavigation({ waitUntil: 'domcontentloaded' });
+            await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => {
+                const watch = (w) => w.addEventListener('statechange', () => {
+                    if (w.state !== 'installed') return;
+                    sessionStorage.setItem('e2e-installed-at', String(Date.now()));
+                    location.reload();
+                });
+                r.addEventListener('updatefound', () => watch(r.installing));
+                r.update().catch(() => {});
+            }));
+            await reloaded;
+            await waitReady(page);
+            const installedAt = Number(await page.evaluate(() => sessionStorage.getItem('e2e-installed-at')));
+            expect(installedAt).toBeGreaterThan(0);
+            // 読み直した画面は今の版のまま、待機中の次の版を案内する
+            expect(await page.evaluate(() => window.APP_INFO.buildTime)).toBe(buildTimeOf(CURRENT_DIR));
+            await waitWaiting(page);
+            await waitBanner(page);
+            const clickedAt = Date.now();
+            await applyAndCheck(page, rec, next, { real: true });
+            console.log(`[UPG-009] ${round}: 押してから新しい版まで ${Date.now() - clickedAt}ms（installed から ${Date.now() - installedAt}ms）`);
+            expect(Date.now() - clickedAt).toBeLessThan(ACTIVATE_DEADLINE_MS);
+            await closeBrowser(browser);
+        }
     });
 });

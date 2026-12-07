@@ -49,6 +49,9 @@ bash scripts/test.sh
 # 上げ忘れると test.sh の最初の段「Service Worker の版」で止まる。上げ忘れたまま配ると、入れた端末は古い版を出し続ける
 bash scripts/generate_version.sh
 
+# 本番へ出したら、そのコミットを scripts/prepare_old_versions.sh の UPDATE_FROM_COMMITS の先頭に足す
+# （update.e2e.test.js が、本番へ出した版を入れた端末から今の版へ移れるかを確かめる）
+
 # 個別に（Docker内で実行）
 docker compose run --rm pado-test npm test               # ユニット＋E2E
 docker compose run --rm pado-test npm run test:usecases  # ユースケースE2E
