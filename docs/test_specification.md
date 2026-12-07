@@ -55,6 +55,11 @@ E2E は固定の時間を待たない。画面の状態・トーストの文言�
 
 ---
 
+### テストの順序
+
+- ユースケース（`usecases.e2e.test.js`）以外のテストは、どれもそのテストが要るデータを自分で用意する。`e2e.test.js` は1つのページを共有するが、各テストの頭で `startWith(...)` が DB を空にして要るものだけを入れ、アプリを開き直す（呼び忘れたテストは afterEach で失敗にする）。`security`・`decisions`・`update`・`csp` はテストごとに新しいブラウザコンテキスト（または新しいプロファイル）で始める
+- 順序をばらしても通ることを、jest の `--randomize --seed=<数>` で3通り（11・22・33）確かめる: `docker compose run --rm -e E2E_COVERAGE=0 pado-test npx jest --coverage=false --randomize --seed=11`
+
 ## 2. 単体テスト仕様
 
 テスト対象: `pado.calc.js` の全エクスポート関数
@@ -659,7 +664,9 @@ E2E は固定の時間を待たない。画面の状態・トーストの文言�
 
 **特記事項:**
 - 既存の `npm test` には含まれず、独立したコマンドで実行する
-- UC1〜UC9 は状態を引き継いで逐次実行される（beforeAll で全データ削除→空の状態からUC1開始）
+- UC1〜UC9 は節ごとに1つの describe。describe の中は書いた順に進む（前の step が作ったデータを次の step が使う）
+- describe どうしは独立している。各 describe は頭（beforeAll）で全データ（設定を含む）を消して新しく始め、その節が前提とする節（`SCENE_DEPENDS`。UC9 はなし、ほかは前の節すべて）の step を準備として流してから、自分の step を流す
+- describe の並びは環境変数 `USECASE_ORDER`（`forward`・`reverse`・`rotate`）で変えられる。3通りとも通ることを確かめる: `docker compose run --rm -e USECASE_ORDER=reverse pado-test npm run test:usecases`
 - 既存 E2E テスト（e2e.test.js）とは完全分離
 
 ### 4.1 UC1: 開業準備 — 初期セットアップ

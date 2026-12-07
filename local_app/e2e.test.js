@@ -121,7 +121,14 @@ describe('E2E Test: Pado App', () => {
     });
 
     afterEach(() => {
-        csp.expectNone(page, expect.getState().currentTestName);
+        const name = expect.getState().currentTestName;
+        const fresh = startedFresh;
+        startedFresh = false;
+        csp.expectNone(page, name);
+        // 各テストは自分のデータで始める（順序をばらしても通るように）。呼び忘れはここで落とす
+        if (!fresh) throw new Error(`テストの頭で startWith(...) を呼んでいません: ${name}`);
+        // JS エラーはそのテストで落とす（順序に依らず、どのテストで出たかが分かる）
+        if (pageErrors.length > 0) throw new Error(`JS エラーが出ました（${name}）:\n${pageErrors.join('\n')}`);
     });
 
     // 片付け: 失敗したテストが開いたままにしたダイアログ・画面を閉じ、次のテストへ状態を持ち越さない
@@ -270,9 +277,101 @@ describe('E2E Test: Pado App', () => {
     };
 
     // ============================================================
+    // テストのデータ（各テストが自分で用意する。前のテストのデータに頼らない）
+    // ============================================================
+    // 各テストは頭で startWith(...) を呼ぶ。DB を空にして、そのテストが要るものだけを入れてから
+    // アプリを開き直すので、どの順に流しても同じ状態から始まる（jest --randomize で確かめる）。
+    // サンプルの自動読み込みは beforeAll の最初の起動で一度だけ通し、以降は「読み込んだ印」を入れて止める。
+    // 開発元のお知らせのトーストは、ほかのテストのトーストの待ちに割り込むので既定で切る（NTF のテストは自分で入れる）
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const now = new Date();
+    const TODAY = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+    // 年度（期首4月）。帳票番号の年の部分
+    const FY = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+    const STAMP = new Date().toISOString();
+
+    const COMPANY = {
+        company_info: { companyName: 'テスト商店', invoiceRegNumber: 'T1234567890123', fiscalStartMonth: 4 }
+    };
+    const partnerOf = (over) => ({
+        partnerType: 'customer', honorific: '御中', createdAt: STAMP, updatedAt: STAMP, ...over
+    });
+    const P_TEST = partnerOf({ id: 'p-e2e-test', partnerCode: 'P0001', name: '株式会社テスト' });
+    const P_EDITED = partnerOf({ id: 'p-e2e-edited', partnerCode: 'P0002', name: '編集後取引先' });
+    const P_UNUSED = partnerOf({ id: 'p-e2e-unused', partnerCode: 'P0003', name: '自動採番テストB', partnerType: 'supplier' });
+    const itemOf = (over) => ({
+        unit: '式', taxRateType: 'standard', createdAt: STAMP, updatedAt: STAMP, ...over
+    });
+    const I_TEST = itemOf({ id: 'i-e2e-test', itemCode: 'I0001', name: 'テスト品目', defaultUnitPrice: 50000 });
+    const I_SECOND = itemOf({ id: 'i-e2e-second', itemCode: 'I0002', name: '自動採番品目B', defaultUnitPrice: 30000 });
+
+    /** 標準税率（10%・切り捨て）の明細1行の帳票。取引先は P_TEST、発行者は COMPANY */
+    const docOf = ({ name, price, ...over }) => {
+        const tax = Math.floor(price * 0.1);
+        return {
+            status: 'draft', issueDate: TODAY,
+            partnerId: P_TEST.id, partnerSnapshot: { name: P_TEST.name, honorific: '御中' },
+            lineItems: [{ id: 'l-1', sortOrder: 1, name, description: '', quantity: 1, unit: '式', unitPrice: price, taxRateType: 'standard', amount: price }],
+            taxSummary: { subtotal: price, taxDetails: [{ rateType: 'standard', rate: 0.1, taxableAmount: price, taxAmount: tax }], totalTax: tax, total: price + tax },
+            notes: '', internalMemo: '',
+            sellerSnapshot: { companyName: COMPANY.company_info.companyName, invoiceRegNumber: COMPANY.company_info.invoiceRegNumber },
+            childDocIds: [], createdAt: STAMP, updatedAt: STAMP,
+            ...over
+        };
+    };
+    // 見積書 ¥55,000（50,000＋税5,000）
+    const D_ESTIMATE = docOf({ id: 'd-e2e-estimate', docType: 'estimate', docNumber: `QT-${FY}-0001`, name: 'テスト品目', price: 50000, validUntil: TODAY });
+    // 請求書 ¥22,000
+    const D_INVOICE = docOf({ id: 'd-e2e-invoice', docType: 'invoice', docNumber: `INV-${FY}-0001`, name: '請求テスト品', price: 20000, dueDate: TODAY, paymentMethod: 'bank_transfer' });
+    // 領収書 税抜 ¥60,000（印紙 ¥200）
+    const D_RECEIPT = docOf({
+        id: 'd-e2e-receipt', docType: 'receipt', docNumber: `RC-${FY}-0001`, name: '高額品', price: 60000,
+        receiptOf: 'お品代として', paymentMethod: 'cash', revenueStampRequired: true, revenueStampAmount: 200
+    });
+
+    // そのテストで startWith を呼んだか（呼び忘れたテストは前のテストの状態に頼ることになるので落とす）
+    let startedFresh = false;
+
+    /**
+     * DB を空にして data を入れ、アプリを開き直す。起動の完了（body[data-app-ready]）まで待つ
+     * @param {{settings?: object, partners?: object[], items?: object[], documents?: object[]}} [data]
+     */
+    const startWith = async ({ settings = {}, partners = [], items = [], documents = [] } = {}) => {
+        startedFresh = true;
+        page._dialogQueue = [];
+        // まだアプリを開いていなければ（最初のテスト・about:blank）、先に開いて DB を作らせる
+        if (!page.url().startsWith('http')) await waitForApp();
+        // 前のテストの書き込みが残っていれば終わるのを待つ（失敗したテストの後でも先へ進む）
+        await waitForUI().catch(() => {});
+        const records = {
+            partners, items, documents,
+            app_settings: Object.entries({ sample_data_loaded: true, notification_enabled: false, ...settings })
+                .map(([id, value]) => ({ id, value }))
+        };
+        await page.evaluate((data) => new Promise((resolve, reject) => {
+            const r = indexedDB.open('PadoDB');
+            r.onsuccess = () => {
+                const db = r.result;
+                const stores = ['partners', 'items', 'documents', 'doc_sequences', 'app_settings'];
+                const tx = db.transaction(stores, 'readwrite');
+                stores.forEach(s => tx.objectStore(s).clear());
+                Object.entries(data).forEach(([s, recs]) => recs.forEach(rec => tx.objectStore(s).put(rec)));
+                tx.oncomplete = () => { db.close(); resolve(); };
+                tx.onerror = () => reject(tx.error);
+                tx.onabort = () => reject(tx.error);
+            };
+            r.onerror = () => reject(r.error);
+        }), records);
+        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+        await page.waitForFunction(() => document.body && document.body.dataset.appReady === 'true', { timeout: 30000, polling: 100 });
+        await waitForUI();
+    };
+
+    // ============================================================
     // 基本起動
     // ============================================================
     test('アプリが起動してJSエラーがない', async () => {
+        await startWith();
         await waitForApp();
         const title = await page.title();
         expect(title).toContain('Pado');
@@ -280,11 +379,13 @@ describe('E2E Test: Pado App', () => {
     });
 
     test('4つのメインタブが表示される', async () => {
+        await startWith();
         const tabs = await page.$$eval('#main-tab-nav .tab-btn', els => els.map(e => e.textContent));
         expect(tabs).toEqual(['帳票', '取引先', '品目', '設定']);
     });
 
     test('7つの帳票サブタブが表示される', async () => {
+        await startWith();
         const subTabs = await page.$$eval('#doc-sub-tab-nav .sub-tab-btn', els => els.map(e => e.textContent));
         expect(subTabs).toHaveLength(7);
         expect(subTabs).toContain('見積書');
@@ -295,6 +396,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-INIT-005: 起動時スピナー
     // ============================================================
     test('E2E-INIT-005: 起動スピナーが表示され初期化後に消失する', async () => {
+        await startWith();
         const freshPage = await browser.newPage();
         await csp.attach(freshPage);
         await freshPage.setViewport({ width: 1280, height: 800 });
@@ -328,6 +430,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-INIT-006: 起動時間出力
     // ============================================================
     test('E2E-INIT-006: コンソールに起動時間が出力される', async () => {
+        await startWith();
         const freshPage = await browser.newPage();
         await csp.attach(freshPage);
         await freshPage.setViewport({ width: 1280, height: 800 });
@@ -359,6 +462,7 @@ describe('E2E Test: Pado App', () => {
     // タブ切替
     // ============================================================
     test('タブ切替が動作する', async () => {
+        await startWith();
         // 取引先タブ
         await clickTab('[data-tab="partners"]');
         let active = await page.$eval('[data-tab="partners"]', el => el.classList.contains('active'));
@@ -383,6 +487,7 @@ describe('E2E Test: Pado App', () => {
     });
 
     test('帳票サブタブ切替が動作する', async () => {
+        await startWith();
         await clickTab('[data-doc-type="invoice"]');
         const active = await page.$eval('[data-doc-type="invoice"]', el => el.classList.contains('active'));
         expect(active).toBe(true);
@@ -396,6 +501,7 @@ describe('E2E Test: Pado App', () => {
     // 設定
     // ============================================================
     test('E2E-SET-001: 自社情報を保存できる', async () => {
+        await startWith();
         await page.click('[data-tab="settings"]');
         await page.waitForSelector('#setting-company-name', { timeout: 5000, polling: 100 });
 
@@ -419,6 +525,7 @@ describe('E2E Test: Pado App', () => {
     // 取引先CRUD
     // ============================================================
     test('取引先を登録できる', async () => {
+        await startWith();
         await clickTab('[data-tab="partners"]');
 
         await page.click('#btn-new-partner');
@@ -444,6 +551,7 @@ describe('E2E Test: Pado App', () => {
     // 品目CRUD
     // ============================================================
     test('品目を登録できる', async () => {
+        await startWith();
         await clickTab('[data-tab="items"]');
 
         await page.click('#btn-new-item');
@@ -470,6 +578,7 @@ describe('E2E Test: Pado App', () => {
     // 帳票作成
     // ============================================================
     test('見積書を作成できる', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
 
@@ -521,6 +630,9 @@ describe('E2E Test: Pado App', () => {
     // 印刷
     // ============================================================
     test('印刷プレビューが生成される', async () => {
+        await startWith({ settings: COMPANY, partners: [P_TEST], documents: [D_ESTIMATE] });
+        await clickTab('[data-tab="documents"]');
+        await clickTab('[data-doc-type="estimate"]');
         await page.evaluate(() => { window._printCalled = false; window.print = () => { window._printCalled = true; }; });
 
         // 印刷ボタンをクリック
@@ -539,6 +651,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-006: 金額自動計算
     // ============================================================
     test('E2E-DOC-006: 金額が自動計算される', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -593,6 +706,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-007: 税率別集計表示
     // ============================================================
     test('E2E-DOC-007: 税率別集計が正しく表示される', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -666,6 +780,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PRT-001拡張: 印刷プレビューの値検証
     // ============================================================
     test('E2E-PRT-001拡張: 印刷プレビューに正しい合計金額が含まれる', async () => {
+        await startWith({ settings: COMPANY, partners: [P_TEST], documents: [D_ESTIMATE] });
         // 既存の見積書の印刷プレビューHTMLを再検証
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
@@ -689,6 +804,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-STP-001/002: 収入印紙判定
     // ============================================================
     test('E2E-STP-001: 領収書で税抜5万円未満は印紙注記なし', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="receipt"]');
 
@@ -734,6 +850,7 @@ describe('E2E Test: Pado App', () => {
     });
 
     test('E2E-STP-002: 領収書で税抜5万円以上は印紙税額が表示される', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="receipt"]');
 
@@ -785,6 +902,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-010: 見積書のデフォルト有効期限
     // ============================================================
     test('E2E-DOC-010: 見積書作成時に有効期限がデフォルトで設定される', async () => {
+        await startWith();
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
 
@@ -813,6 +931,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-003: 計算設定変更の反映
     // ============================================================
     test('E2E-SET-003: 端数処理の変更が税額に反映される', async () => {
+        await startWith({ partners: [P_TEST] });
         // まず設定を四捨五入に変更
         await page.click('[data-tab="settings"]');
         await page.waitForSelector('#setting-rounding', { timeout: 5000, polling: 100 });
@@ -874,7 +993,8 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-004: 登録番号の帳票反映
     // ============================================================
     test('E2E-SET-004: 登録番号が印刷プレビューに反映される', async () => {
-        // 先に設定されたT1234567890123が印刷に含まれることを確認
+        await startWith({ settings: COMPANY, partners: [P_TEST], documents: [D_ESTIMATE] });
+        // 自社情報の登録番号（COMPANY の T1234567890123）が印刷に含まれることを確認
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
 
@@ -895,6 +1015,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-003/004: 明細行追加・削除
     // ============================================================
     test('E2E-DOC-003: 明細行を追加できる', async () => {
+        await startWith();
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -923,6 +1044,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-INIT-004: バージョン表示
     // ============================================================
     test('E2E-INIT-004: バージョン情報が表示される', async () => {
+        await startWith();
         await waitForApp();
         const versionText = await page.$eval('#app-info-display', el => el.textContent);
         // ヘッダーにはビルド日時を出す（バージョンは設定タブの「アプリ情報」）
@@ -933,6 +1055,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-002: 取引先コード自動採番
     // ============================================================
     test('E2E-PTR-002: 取引先コードが自動採番される', async () => {
+        await startWith();
         await waitForApp();
         await clickTab('[data-tab="partners"]');
 
@@ -976,6 +1099,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-003: 取引先編集
     // ============================================================
     test('E2E-PTR-003: 取引先を編集できる', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="partners"]');
 
         // 編集ボタンをクリック
@@ -1003,6 +1127,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-005: 取引先検索
     // ============================================================
     test('E2E-PTR-005: 取引先を検索できる', async () => {
+        await startWith({ partners: [P_TEST, P_EDITED] });
         await clickTab('[data-tab="partners"]');
 
         // 検索前の件数
@@ -1035,6 +1160,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-006: 取引先バリデーションエラー
     // ============================================================
     test('E2E-PTR-006: 取引先名が空の場合バリデーションエラーになる', async () => {
+        await startWith();
         await clickTab('[data-tab="partners"]');
 
         await page.click('#btn-new-partner');
@@ -1063,6 +1189,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-007: 取引先詳細表示
     // ============================================================
     test('E2E-PTR-007: 取引先詳細が表示される', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="partners"]');
 
         // 詳細ボタンをクリック
@@ -1089,6 +1216,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-008: 詳細から編集遷移
     // ============================================================
     test('E2E-PTR-008: 取引先詳細から編集に遷移できる', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="partners"]');
 
         // 詳細ボタンをクリック
@@ -1123,6 +1251,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-009: 電話番号不正バリデーション
     // ============================================================
     test('E2E-PTR-009: 電話番号が不正な場合バリデーションエラー', async () => {
+        await startWith();
         await clickTab('[data-tab="partners"]');
 
         await page.click('#btn-new-partner');
@@ -1152,6 +1281,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-010: メールアドレス不正バリデーション
     // ============================================================
     test('E2E-PTR-010: メールが不正な場合バリデーションエラー', async () => {
+        await startWith();
         await clickTab('[data-tab="partners"]');
 
         await page.click('#btn-new-partner');
@@ -1181,6 +1311,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-011: 郵便番号不正バリデーション
     // ============================================================
     test('E2E-PTR-011: 郵便番号が不正な場合バリデーションエラー', async () => {
+        await startWith();
         await clickTab('[data-tab="partners"]');
 
         await page.click('#btn-new-partner');
@@ -1210,6 +1341,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-012: ふりがなカタカナバリデーション
     // ============================================================
     test('E2E-PTR-012: ふりがながカタカナの場合バリデーションエラー', async () => {
+        await startWith();
         await clickTab('[data-tab="partners"]');
 
         await page.click('#btn-new-partner');
@@ -1239,6 +1371,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-013: 登録番号桁不足バリデーション
     // ============================================================
     test('E2E-PTR-013: 登録番号が桁不足の場合バリデーションエラー', async () => {
+        await startWith();
         await clickTab('[data-tab="partners"]');
 
         await page.click('#btn-new-partner');
@@ -1268,6 +1401,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-014: ふりがなで取引先検索
     // ============================================================
     test('E2E-PTR-014: ふりがなで取引先を検索できる', async () => {
+        await startWith();
         await clickTab('[data-tab="partners"]');
 
         // ふりがな付きの取引先を登録
@@ -1310,6 +1444,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PTR-004: 取引先削除
     // ============================================================
     test('E2E-PTR-004: 取引先を削除できる', async () => {
+        await startWith({ partners: [P_TEST, P_UNUSED] });
         await clickTab('[data-tab="partners"]');
 
         const beforeCards = await page.$$('.partner-card');
@@ -1317,7 +1452,7 @@ describe('E2E Test: Pado App', () => {
         expect(beforeCount).toBeGreaterThan(0);
 
         // 帳票で使用されていない取引先の削除ボタンをクリック
-        // 最後のカードの削除ボタンを使用（自動採番テストBは帳票未使用のはず）
+        // 最後のカード（P_UNUSED。帳票で使っていない）の削除ボタンを使用
         await clickInList('.partner-card-actions .btn-danger', { last: true });
         await waitForConfirmDialog();
 
@@ -1336,6 +1471,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-ITM-002: 品目コード自動採番
     // ============================================================
     test('E2E-ITM-002: 品目コードが自動採番される', async () => {
+        await startWith();
         await clickTab('[data-tab="items"]');
 
         // 2件目を登録
@@ -1363,6 +1499,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-ITM-003: 品目編集
     // ============================================================
     test('E2E-ITM-003: 品目を編集できる', async () => {
+        await startWith({ items: [I_TEST] });
         await clickTab('[data-tab="items"]');
 
         // 編集ボタンをクリック
@@ -1389,6 +1526,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-ITM-004: 品目削除
     // ============================================================
     test('E2E-ITM-004: 品目を削除できる', async () => {
+        await startWith({ items: [I_TEST, I_SECOND] });
         await clickTab('[data-tab="items"]');
 
         const beforeRows = await page.$$('#item-table-body tr');
@@ -1411,6 +1549,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-ITM-005: 品目詳細表示
     // ============================================================
     test('E2E-ITM-005: 品目詳細が表示される', async () => {
+        await startWith({ items: [I_TEST] });
         await clickTab('[data-tab="items"]');
 
         // 詳細ボタンをクリック
@@ -1433,6 +1572,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-ITM-006: 詳細から編集遷移
     // ============================================================
     test('E2E-ITM-006: 品目詳細から編集に遷移できる', async () => {
+        await startWith({ items: [I_TEST] });
         await clickTab('[data-tab="items"]');
 
         // 詳細ボタンをクリック
@@ -1467,6 +1607,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-ITM-007: 負の単価バリデーション
     // ============================================================
     test('E2E-ITM-007: 負の単価でバリデーションエラー', async () => {
+        await startWith();
         await clickTab('[data-tab="items"]');
 
         await page.click('#btn-new-item');
@@ -1498,6 +1639,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-ITM-008: 小数単価バリデーション
     // ============================================================
     test('E2E-ITM-008: 小数単価でバリデーションエラー', async () => {
+        await startWith();
         await clickTab('[data-tab="items"]');
 
         await page.click('#btn-new-item');
@@ -1529,6 +1671,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-001: 請求書新規作成
     // ============================================================
     test('E2E-DOC-001: 請求書を新規作成できる', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1577,6 +1720,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-002: 帳票番号自動採番
     // ============================================================
     test('E2E-DOC-002: 帳票番号が自動採番される', async () => {
+        await startWith({ partners: [P_TEST], documents: [D_INVOICE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1621,6 +1765,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-004: 明細行削除
     // ============================================================
     test('E2E-DOC-004: 明細行を削除できる（最低1行は残る）', async () => {
+        await startWith();
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1652,6 +1797,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-005: 品目選択で自動入力
     // ============================================================
     test('E2E-DOC-005: 品目選択で単価・単位・税区分が自動入力される', async () => {
+        await startWith({ items: [I_TEST] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1694,6 +1840,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-008: 帳票編集
     // ============================================================
     test('E2E-DOC-008: 帳票を編集できる', async () => {
+        await startWith({ partners: [P_TEST], documents: [D_INVOICE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1734,6 +1881,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-009: 帳票削除
     // ============================================================
     test('E2E-DOC-009: 帳票を削除できる', async () => {
+        await startWith({ partners: [P_TEST], documents: [D_INVOICE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1757,6 +1905,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-011: 領収書但し書きフィールド確認
     // ============================================================
     test('E2E-DOC-011: 領収書の但し書きフィールドが表示される', async () => {
+        await startWith();
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="receipt"]');
 
@@ -1787,6 +1936,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-012: ステータス変更
     // ============================================================
     test('E2E-DOC-012: 帳票のステータスを変更できる', async () => {
+        await startWith({ partners: [P_TEST], documents: [D_INVOICE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1831,6 +1981,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-013: ステータスフィルター
     // ============================================================
     test('E2E-DOC-013: ステータスフィルターで帳票を絞り込める', async () => {
+        await startWith({ partners: [P_TEST], documents: [D_INVOICE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1856,6 +2007,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-014: 混合税率帳票の保存と再表示
     // ============================================================
     test('E2E-DOC-014: 混合税率帳票を保存して再表示できる', async () => {
+        await startWith({ partners: [P_TEST] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1946,6 +2098,7 @@ describe('E2E Test: Pado App', () => {
         ['estimate', '見積書'], ['purchase_order', '発注書'], ['invoice', '請求書'],
         ['delivery_note', '納品書'], ['sales_slip', '売上伝票'], ['purchase_slip', '仕入伝票']
     ])('E2E-DOC-017: %s（%s）を何も入力せずに保存できる', async (docType) => {
+        await startWith();
         await clickTab('[data-tab="documents"]');
         await clickTab(`[data-doc-type="${docType}"]`);
         const beforeIds = await page.$$eval('.doc-card', els => els.map(e => e.dataset.id));
@@ -1954,7 +2107,7 @@ describe('E2E Test: Pado App', () => {
         await page.click('#btn-save-doc');
         await waitOverlayClosed('#doc-editor-overlay');
         await page.waitForFunction(n => document.querySelectorAll('.doc-card').length === n + 1, { timeout: 5000, polling: 100 }, beforeIds.length);
-        // 片付け: 空の帳票が一覧の先頭に残ると、後の変換テストが空の明細を開いてしまう
+        // 作った空の帳票を一覧から削除できることまで確かめる
         const createdId = await page.$$eval('.doc-card', (els, ids) => els.map(e => e.dataset.id).find(id => !ids.includes(id)), beforeIds);
         await page.evaluate(id => document.querySelector(`.doc-card[data-id="${id}"] button[title="削除"]`).click(), createdId);
         await waitForConfirmDialog();
@@ -1966,6 +2119,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-015: 数量0の明細行
     // ============================================================
     test('E2E-DOC-015: 数量0の明細行で金額が0になる', async () => {
+        await startWith();
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -1997,6 +2151,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DOC-016: 単価0の明細行
     // ============================================================
     test('E2E-DOC-016: 単価0の明細行で金額が0になる', async () => {
+        await startWith();
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -2025,7 +2180,8 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-002: 発行者情報が帳票に反映される
     // ============================================================
     test('E2E-SET-002: 発行者情報が帳票エディタに反映される', async () => {
-        // 設定タブで会社名を確認（既に「テスト商店」が設定済み）
+        await startWith({ settings: COMPANY, partners: [P_TEST], documents: [D_ESTIMATE] });
+        // 設定タブで会社名を確認（COMPANY で「テスト商店」を入れてある）
         await page.click('[data-tab="settings"]');
         await page.waitForSelector('#setting-company-name', { timeout: 5000, polling: 100 });
         const companyName = await page.$eval('#setting-company-name', el => el.value);
@@ -2051,6 +2207,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-005: 帳票番号プレフィックス変更
     // ============================================================
     test('E2E-SET-005: 帳票番号プレフィックスを変更できる', async () => {
+        await startWith();
         await clickTab('[data-tab="settings"]');
 
         // 請求書のプレフィックスを変更
@@ -2073,6 +2230,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-006: 区切り文字変更
     // ============================================================
     test('E2E-SET-006: 帳票番号の区切り文字を変更できる', async () => {
+        await startWith();
         await clickTab('[data-tab="settings"]');
 
         const sepSelect = await page.$('select[data-type="invoice"][data-field="separator"]');
@@ -2109,6 +2267,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-007: 年度トグルOFF
     // ============================================================
     test('E2E-SET-007: 帳票番号の設定に「年度を含めない」切り替えは無い（必ず年度を含める）', async () => {
+        await startWith();
         await clickTab('[data-tab="settings"]');
         await page.waitForSelector('input[data-type="invoice"][data-field="prefix"]', { timeout: 5000 });
         expect(await page.$$eval('#number-format-settings [data-field="includeYear"]', els => els.length)).toBe(0);
@@ -2119,6 +2278,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-008: サブタブ表示トグル
     // ============================================================
     test('E2E-SET-008: 帳票サブタブの表示を切り替えられる', async () => {
+        await startWith();
         await clickTab('[data-tab="settings"]');
 
         // 仕入伝票を非表示にする
@@ -2152,6 +2312,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-009: 日付形式トグル
     // ============================================================
     test('E2E-SET-009: 日付形式を和暦に切り替えられる', async () => {
+        await startWith();
         await clickTab('[data-tab="settings"]');
 
         const dateFormatSelect = await page.$('#setting-date-format');
@@ -2180,6 +2341,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-010: デフォルト帳票タイプ変更
     // ============================================================
     test('E2E-SET-010: デフォルト帳票タイプを変更できる', async () => {
+        await startWith();
         await clickTab('[data-tab="settings"]');
 
         const defaultDocSelect = await page.$('#setting-default-doc-type');
@@ -2208,6 +2370,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-SET-011: 設定のリロード後永続化
     // ============================================================
     test('E2E-SET-011: 設定がリロード後も永続化される', async () => {
+        await startWith({ settings: COMPANY });
         // 現在の設定を記録
         await page.click('[data-tab="settings"]');
         await page.waitForSelector('#setting-company-name', { timeout: 5000, polling: 100 });
@@ -2227,6 +2390,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-CNV-001: 見積書→請求書変換
     // ============================================================
     test('E2E-CNV-001: 見積書から請求書に変換できる', async () => {
+        await startWith({ settings: COMPANY, partners: [P_TEST], documents: [D_ESTIMATE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
 
@@ -2264,6 +2428,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-CNV-002: 請求書→領収書変換
     // ============================================================
     test('E2E-CNV-002: 請求書から領収書に変換できる', async () => {
+        await startWith({ partners: [P_TEST], documents: [D_INVOICE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -2299,6 +2464,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-CNV-003: 変換元の追跡
     // ============================================================
     test('E2E-CNV-003: 変換後の帳票に変換元情報が表示される', async () => {
+        await startWith({ settings: COMPANY, partners: [P_TEST], documents: [D_ESTIMATE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
 
@@ -2321,45 +2487,14 @@ describe('E2E Test: Pado App', () => {
     // E2E-CNV-004: 変換不可の帳票
     // ============================================================
     test('E2E-CNV-004: 領収書には変換ボタンが表示されない', async () => {
-        // 領収書タブに既存の領収書があるか確認（STP テストで作成済み）
+        await startWith({ partners: [P_TEST], documents: [D_RECEIPT] });
+        // 領収書（D_RECEIPT）を入れてある
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="receipt"]');
 
         // 領収書カードが存在すること
         const docCards = await page.$$('.doc-card');
-        if (docCards.length === 0) {
-            // 存在しない場合は新規作成
-            await page.click('#btn-new-doc');
-            await page.waitForFunction(() => {
-                const o = document.querySelector('#doc-editor-overlay');
-                return o && o.style.display !== 'none';
-            }, { timeout: 5000, polling: 100 });
-
-            const partnerOptions = await page.$$eval('#doc-partner option', opts =>
-                opts.filter(o => o.value).map(o => o.value)
-            );
-            if (partnerOptions.length > 0) {
-                await page.select('#doc-partner', partnerOptions[0]);
-            }
-            await page.evaluate(() => {
-                const el = document.getElementById('doc-receipt-of');
-                if (el) el.value = 'テスト';
-            });
-
-            const nameInput = await page.$('#line-items-body .line-name');
-            await nameInput.click({ clickCount: 3 });
-            await nameInput.type('変換テスト品');
-            const priceInput = await page.$('#line-items-body .line-price');
-            await priceInput.click({ clickCount: 3 });
-            await priceInput.type('1000');
-            await waitForUI();
-
-            await page.click('#btn-save-doc');
-            await page.waitForFunction(() => {
-                const o = document.querySelector('#doc-editor-overlay');
-                return o && o.style.display === 'none';
-            }, { timeout: 10000, polling: 100 });
-        }
+        expect(docCards.length).toBe(1);
 
         // 領収書カードに変換ボタンがないことを確認
         const convertBtn = await page.$('.doc-card-actions button[title="変換"]');
@@ -2370,6 +2505,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-CNV-005: 見積書→発注書変換
     // ============================================================
     test('E2E-CNV-005: 見積書から発注書に変換できる', async () => {
+        await startWith({ settings: COMPANY, partners: [P_TEST], documents: [D_ESTIMATE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
 
@@ -2396,6 +2532,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-CNV-006: 見積書→納品書変換
     // ============================================================
     test('E2E-CNV-006: 見積書から納品書に変換できる', async () => {
+        await startWith({ settings: COMPANY, partners: [P_TEST], documents: [D_ESTIMATE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="estimate"]');
 
@@ -2422,6 +2559,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-CNV-007: 請求書→売上伝票変換
     // ============================================================
     test('E2E-CNV-007: 請求書から売上伝票に変換できる', async () => {
+        await startWith({ partners: [P_TEST], documents: [D_INVOICE] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="invoice"]');
 
@@ -2448,6 +2586,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DIO-005: サンプルデータインポート
     // ============================================================
     test('E2E-DIO-005: サンプルデータをインポートできる', async () => {
+        await startWith();
         await clickTab('[data-tab="settings"]');
 
         // 画面の「サンプルデータをインポート」で取り込む（同じIDはスキップ、コードの重なりは振り直し）
@@ -2468,6 +2607,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DIO-001: データエクスポート
     // ============================================================
     test('E2E-DIO-001: データをエクスポートできる', async () => {
+        await startWith({ settings: COMPANY, partners: [P_TEST], items: [I_TEST], documents: [D_ESTIMATE] });
         await clickTab('[data-tab="settings"]');
 
         // ダウンロードを設定
@@ -2505,6 +2645,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DIO-002: データインポート
     // ============================================================
     test('E2E-DIO-002: エクスポートデータをインポートできる', async () => {
+        await startWith();
         // テスト用のインポートデータを作成
         const importData = {
             exportedAt: new Date().toISOString(),
@@ -2569,6 +2710,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DIO-003: 不正ファイルインポート
     // ============================================================
     test('E2E-DIO-003: 不正なJSONファイルのインポートでエラーが表示される', async () => {
+        await startWith();
         const invalidFilePath = '/tmp/pado-e2e-invalid.json';
         fs.writeFileSync(invalidFilePath, 'これは不正なJSONです');
 
@@ -2590,6 +2732,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DIO-004: 全データ削除
     // ============================================================
     test('E2E-DIO-004: 全データを削除できる', async () => {
+        await startWith({ partners: [P_TEST], items: [I_TEST], documents: [D_ESTIMATE] });
         await clickTab('[data-tab="settings"]');
 
         // 削除ボタンをJSクリック
@@ -2628,8 +2771,8 @@ describe('E2E Test: Pado App', () => {
     // E2E-DIO-006: エクスポートファイル内容検証
     // ============================================================
     test('E2E-DIO-006: エクスポートファイルのJSON構造が正しい', async () => {
-        // DIO-004で全データ削除後なので、まず最低限のデータを作成
-        await waitForApp();
+        await startWith();
+        // 空の DB から、取引先を画面で1件作る
 
         // 取引先作成
         await clickTab('[data-tab="partners"]');
@@ -2671,6 +2814,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-DIO-007: インポートマージ動作
     // ============================================================
     test('E2E-DIO-007: インポートで重複IDは上書きせずスキップされる', async () => {
+        await startWith({ partners: [P_TEST] });
         // 既存の取引先IDを取得
         const existingPartner = await page.evaluate(async () => {
             const partners = await getAllFromStore('partners');
@@ -2727,8 +2871,8 @@ describe('E2E Test: Pado App', () => {
     // E2E-PRT-002: 領収書印刷レイアウト
     // ============================================================
     test('E2E-PRT-002: 領収書の印刷レイアウトに但し書きと印紙欄が表示される', async () => {
-        // データ復元: まず取引先・帳票を作成
-        await waitForApp();
+        await startWith();
+        // 空の DB から、自社情報・取引先・領収書を画面で作る
 
         // 設定を再保存（会社名）
         await page.click('[data-tab="settings"]');
@@ -2809,6 +2953,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PRT-003: 帳票詳細から印刷
     // ============================================================
     test('E2E-PRT-003: 帳票詳細から印刷できる', async () => {
+        await startWith({ settings: COMPANY, partners: [P_TEST], documents: [D_RECEIPT] });
         await clickTab('[data-tab="documents"]');
         await clickTab('[data-doc-type="receipt"]');
 
@@ -2843,6 +2988,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-NTF-001: 未読お知らせで通知トースト表示
     // ============================================================
     test('E2E-NTF-001: 未読お知らせがある場合トーストが表示される', async () => {
+        await startWith();
         await waitForApp();
 
         // notification_enabled を true に設定
@@ -2877,29 +3023,26 @@ describe('E2E Test: Pado App', () => {
     // E2E-NTF-002: トーストクリックでお知らせページ遷移
     // ============================================================
     test('E2E-NTF-002: トーストクリックでお知らせページに遷移する', async () => {
-        // window.open をモック
-        await page.evaluate(() => {
-            window._openedUrl = null;
-            window.open = (url) => { window._openedUrl = url; };
-        });
+        // 通知を有効にし、未読（読んだ印が今のお知らせと違う）の状態で起動する（前のテストに頼らない）。
+        // 起動の最後にアプリ自身がお知らせを確かめてトーストを出す
+        await startWith({ settings: { notification_enabled: true, notification_hash: 'fake_hash_for_test' } });
+        await page.waitForFunction(() => document.getElementById('toast').classList.contains('clickable'), { timeout: 10000, polling: 100 });
+        await page.evaluate(() => { window.__openedUrls = []; });
+        expect(await page.$eval('#toast', el => el.style.display)).toBe('block');
+        expect(await page.$eval('#toast', el => el.className)).toContain('clickable');
 
-        // NTF-001で表示されたトーストがまだ表示中のはず
-        const toastDisplay = await page.$eval('#toast', el => el.style.display);
-        if (toastDisplay === 'block') {
-            // トーストをクリック（閉じるボタン以外の部分）
-            await page.click('#toast-text');
-            await waitForUI();
-
-            const openedUrl = await page.evaluate(() => window._openedUrl);
-            expect(openedUrl).toBeTruthy();
-            expect(openedUrl).toContain('notify.html');
-        }
+        // トーストの文言（閉じるボタン以外）を押すと、お知らせを開く
+        await page.click('#toast-text');
+        await waitForUI();
+        expect(await page.evaluate(() => window.__openedUrls)).toEqual(['/notify.html']);
+        expect(await page.$eval('#toast', el => el.style.display)).toBe('none');
     });
 
     // ============================================================
     // E2E-NTF-003: 通知無効時は表示されない
     // ============================================================
     test('E2E-NTF-003: 通知が無効の場合トーストは表示されない', async () => {
+        await startWith();
         await waitForApp();
 
         // notification_enabled を false に設定
@@ -2932,6 +3075,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PWA-001: Service Worker登録確認
     // ============================================================
     test('E2E-PWA-001: Service Worker関連コードが存在する', async () => {
+        await startWith();
         await waitForApp();
         // registerServiceWorker 関数がページに存在する
         const hasRegisterFn = await page.evaluate(() => typeof registerServiceWorker === 'function');
@@ -2951,6 +3095,7 @@ describe('E2E Test: Pado App', () => {
     // E2E-PWA-002: マニフェスト参照確認
     // ============================================================
     test('E2E-PWA-002: manifest.jsonが参照されている', async () => {
+        await startWith();
         const manifestLink = await page.$eval('link[rel="manifest"]', el => el.getAttribute('href'));
         expect(manifestLink).toBeTruthy();
         expect(manifestLink).toContain('manifest');
@@ -2960,6 +3105,7 @@ describe('E2E Test: Pado App', () => {
     // JSエラーなし確認
     // ============================================================
     test('テスト全体でJSエラーが発生していない', async () => {
+        await startWith();
         expect(allPageErrors).toEqual([]);
     });
 });
