@@ -421,5 +421,55 @@ describe('依頼者の決定 E2E', () => {
                 await h.page.waitForFunction(() => document.getElementById('toast').getBoundingClientRect().bottom > window.innerHeight - 40, { polling: 50 });
             });
         }
+
+        // 下に固定したトーストは、一覧を一番下まで送ったとき最後の帳票の操作ボタン（詳細〜削除）に重なり、押せなかった
+        // （幅 375px・初めて開いた端末のお知らせ・サンプルの読み込みの知らせは自動で消えない。2026-12-08）。
+        // トーストが出ている間だけ、その高さぶんの余白を一番下に足す
+        for (const [width, height] of [[375, 667], [320, 568]]) {
+            test(`DEC-TST-004: ${width}px で一覧を一番下まで送っても、最後の帳票の操作ボタンがトーストに隠れず押せる。トーストを閉じれば余白は戻る`, async () => {
+                await h.openFreshPage({ viewport: { width, height } });
+                await h.clickSubTab('estimate');
+                await h.page.waitForFunction(() => document.querySelectorAll('#doc-list .doc-card').length >= 2, { polling: 100 });
+                const noToastHeight = await h.page.evaluate(() => {
+                    document.getElementById('toast').style.display = 'none';
+                    return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(document.documentElement.scrollHeight))));
+                });
+                /** 一番下まで送り、最後の帳票の操作ボタンのうち、真ん中がほかの要素（トースト）に当たるもの */
+                const blockedAtBottom = () => h.page.evaluate(() => new Promise((resolve) => {
+                    const frames = (fn) => requestAnimationFrame(() => requestAnimationFrame(fn));
+                    // トーストを出した後の描き直し（余白が付く）を待ってから送る。利用者が送るのも出た後
+                    frames(() => {
+                        window.scrollTo(0, document.documentElement.scrollHeight);
+                        frames(() => {
+                        const cards = document.querySelectorAll('#doc-list .doc-card');
+                        const buttons = [...cards[cards.length - 1].querySelectorAll('.doc-card-actions button')];
+                        resolve({
+                            buttons: buttons.length,
+                            blocked: buttons.filter((b) => {
+                                const r = b.getBoundingClientRect();
+                                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                                return !hit || !(hit === b || b.contains(hit));
+                            }).map(b => b.textContent.trim()),
+                            scroll: { y: window.scrollY, h: document.documentElement.scrollHeight, padding: getComputedStyle(document.body).paddingBottom }
+                        });
+                        });
+                    });
+                }));
+                // 開発元のお知らせ（押すとお知らせを開く・2行）と、長いエラー（3行）のどちらでも
+                for (const show of [
+                    () => showNotificationToast('開発元からのお知らせがあります。タップして確認'),
+                    (t) => showToast(t, 'error')
+                ]) {
+                    await h.page.evaluate(show, LONG);
+                    const result = await blockedAtBottom();
+                    expect(result.buttons).toBeGreaterThanOrEqual(5);
+                    expect({ blocked: result.blocked, scroll: result.scroll }).toEqual({ blocked: [], scroll: result.scroll });
+                }
+                // 閉じると足した余白は消える
+                await h.click('#toast-close');
+                await h.page.waitForFunction((hgt) => document.documentElement.scrollHeight === hgt, { polling: 50, timeout: 5000 }, noToastHeight);
+                expect(h.pageErrors).toEqual([]);
+            });
+        }
     });
 });

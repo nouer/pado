@@ -2296,7 +2296,26 @@ function initOverlayWatch() {
     update();
 }
 
+/**
+ * トーストが出ている間だけ、<body> に toast-shown を付け、トーストの高さを --toast-height に入れる。
+ * トーストは画面の下に固定して出すので、一覧を一番下まで送ると最後の帳票の操作ボタンに重なって押せなかった（2026-12-08）。
+ * style.css はこの印と高さで、一番下にトーストのぶんの余白を足す。出し入れ（display）と文言の長さで高さが変わるので、
+ * 大きさの変化で見る（出す・隠す所はいくつもあり、それぞれに書くと書き漏れる）
+ */
+function initToastClearance() {
+    const el = document.getElementById('toast');
+    if (!el || typeof ResizeObserver !== 'function') return;
+    const update = () => {
+        const height = el.offsetHeight;
+        document.body.classList.toggle('toast-shown', height > 0);
+        document.body.style.setProperty('--toast-height', `${height}px`);
+    };
+    new ResizeObserver(update).observe(el);
+    update();
+}
+
 function initToast() {
+    initToastClearance();
     const action = document.getElementById('toast-action');
     if (action) action.addEventListener('click', (event) => {
         event.stopPropagation();

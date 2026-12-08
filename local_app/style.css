@@ -416,6 +416,11 @@ a.btn { text-decoration: none; }
 body.overlay-open .toast {
     --toast-bottom: var(--toast-bottom-over-overlay);
 }
+/* トーストが出ている間は、一番下にトーストのぶん（下端の高さ・トーストの高さ・隙間）の余白を足す。
+   一覧を一番下まで送っても、最後の帳票の操作ボタンがトーストに隠れない（script.js の initToastClearance が印と高さを入れる） */
+body.toast-shown {
+    padding-bottom: calc(var(--toast-bottom) + env(safe-area-inset-bottom, 0px) + var(--toast-height, 0px) + var(--toast-btn-gap));
+}
 @keyframes toast-in {
     from { opacity: 0; transform: translateX(-50%) translateY(12px); }
     to { opacity: 1; transform: translateX(-50%) translateY(0); }
