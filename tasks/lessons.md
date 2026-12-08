@@ -95,3 +95,16 @@ smrm で、起動時の開発元のお知らせのトースト（上に固定・
 - 古い版の画面の CSS とコードは直せない。直せない版の端末で何回押せば移れるかをテストで保証し、設計書に書く（強制の読み直しはしない）
 - ほかのアプリで見つかった止まり方（smrm の「installed の瞬間に読み直すと約30秒止まる」）は、同じ直しを推測で入れず、CDP の `ServiceWorker.workerVersionUpdated` を時刻つきで記録して当てはまるかを確かめる。pado は SKIP_WAITING で有効にする作りで、当てはまらなかった
 - アップデートの E2E が配る古い版は、本番へ出した版（`git reflog show origin/main` の push）にする。途中のコミットの版は誰の端末にも無い
+
+---
+
+## 2026-12-08: installed のまま約30秒止まるのは Chrome 158 の不具合で、アプリ側では直せない
+
+### 問題
+smrm・tana で、新しい SW が installed のまま約30秒止まる失敗が続いた。原因は Chrome 158 の不具合だった。skipWaiting の後、古い SW が stopping の瞬間に読み直しが当たると、古い SW が起こし直され、その待ち時間（idle timeout、約30秒）まで新しい SW が有効にならない。skipWaiting の呼び直しは時機しだいでしか効かず（smrm では installed の直後の起こし直しなら1秒後の呼び直しで止まったが、tana では効かなかった）、アプリ側では直せない（Chromium の main では直っていて、158 には入っていない）。CDP で stopping の瞬間に読み直すと11回中7回再現し、通常の流しでは60回以上起きなかった。
+
+### ルール
+- 制約として受け入れた（依頼者の決定）。利用者への影響は「今すぐ更新」を押して数ミリ秒以内に自分で読み直したときだけで、約30秒で自然に新しい版になり、データは消えない
+- pado のバナーは SKIP_WAITING を送り、`controllerchange`（有効になった後）で読み直すので、アプリ自身の読み直しは止まりかけに当たらない。UPG-009 の期限（押してから10秒）は変えない。installed の瞬間の読み直しは、まだ skipWaiting していないので当たらない
+- 試験で「読み直し」が止まりかけた古い SW に当たりうる形を足すときは、smrm の `ACTIVATE_DEADLINE_STALL_MS` のように、CDP の `ServiceWorker.workerVersionUpdated` で古い SW の stopping→starting を見分けて、当たった回だけ長い期限（45秒）で確かめる
+- Chrome 側で直った版へテストの Chrome を上げたら、設計書の「Chrome 158 の制約」の行を消す（smrm は長い期限の分岐を外す）
