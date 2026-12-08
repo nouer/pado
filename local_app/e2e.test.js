@@ -174,15 +174,17 @@ describe('E2E Test: Pado App', () => {
     // アプリはタブ切替・検索欄の入力・保存のたびに一覧を innerHTML で描き直す。先に page.$ で
     // ボタンを取っておくと、押すまでの間に描き直しが入ったとき文書から外れたボタンを押すことになり、
     // document の委譲まで届かず何も起きない（E2E-PTR-007 がまれに落ちた原因）。
-    // 探すのと押すのを1回の evaluate で行えば、その間に描き直しは割り込まない
-    const clickInList = async (selector, { last = false } = {}) => {
-        const found = await page.evaluate((s, useLast) => {
+    // 探すのと押すのを1回の評価で行えば、その間に描き直しは割り込まない。
+    // 保存の直後は、編集画面が閉じてから一覧が描き直されるまでボタンが無い（E2E-PRT-002 がまれに落ちた。2026-12-08）。
+    // 見つかるまで探し直し、見つかったその回に押す（押すのは1回だけ）
+    const clickInList = async (selector, { last = false, timeout = 10000 } = {}) => {
+        const found = await page.waitForFunction((s, useLast) => {
             const all = document.querySelectorAll(s);
             const el = useLast ? all[all.length - 1] : all[0];
             if (!el) return false;
             el.click();
             return true;
-        }, selector, last);
+        }, { polling: 100, timeout }, selector, last).then(() => true, () => false);
         if (!found) throw new Error(`押すボタンが見つかりません: ${selector}`);
     };
 

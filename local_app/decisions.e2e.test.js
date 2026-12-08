@@ -472,4 +472,71 @@ describe('依頼者の決定 E2E', () => {
             });
         }
     });
+
+    // ============================================================
+    // 窓（.overlay）と、上に固定した版の表示・トップへ戻るボタンの重なり（2026-12-08）
+    // smrm では版の表示（z-index 9999）が窓の上に重なって見えた。pado の版の表示も 9999 で、窓（200）より上にあった
+    // ============================================================
+    describe('窓と上に固定した部品の重なり', () => {
+        /**
+         * DOM にある窓を1つずつ開き（is-hidden を外し display を flex に）、版の表示・トップへ戻るボタンの真ん中と、
+         * 窓の中身の左上・右上の角（内側6px）を elementFromPoint で当てる。窓の外の要素に当たった点を返す
+         */
+        const overlayCornerHits = () => h.page.evaluate(() => {
+            const name = (el) => el ? (el.id ? `#${el.id}` : (el.className || el.tagName)) : 'null';
+            const center = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+            const result = {};
+            for (const overlay of document.querySelectorAll('.overlay')) {
+                // 開き方は画面によって class（is-hidden）と style.display の2通りがあるので、両方を開いた形にする
+                const wasHidden = overlay.classList.contains('is-hidden');
+                const display = overlay.style.display;
+                overlay.classList.remove('is-hidden');
+                overlay.style.display = 'flex';
+                const content = overlay.querySelector('.overlay-content');
+                const r = content.getBoundingClientRect();
+                const points = {
+                    版の表示: center(document.getElementById('app-info-display')),
+                    トップへ戻る: center(document.getElementById('scroll-top-btn')),
+                    左上の角: [r.left + 6, r.top + 6],
+                    右上の角: [r.right - 6, r.top + 6]
+                };
+                result[overlay.id] = Object.entries(points)
+                    .map(([label, [x, y]]) => [label, document.elementFromPoint(x, y)])
+                    .filter(([, hit]) => !hit || !overlay.contains(hit))
+                    .map(([label, hit]) => `${label} → ${name(hit)}`);
+                if (wasHidden) overlay.classList.add('is-hidden');
+                overlay.style.display = display;
+            }
+            return result;
+        });
+
+        for (const [width, height] of [[375, 667], [1280, 800]]) {
+            test(`DEC-OVL-001: ${width}px でどの窓を開いても、版の表示とトップへ戻るボタンは窓の上に出ず、窓の中身の左上・右上は窓の中の要素に当たる。窓が無いときは2つとも題名の帯の上に出る`, async () => {
+                await h.openFreshPage({ viewport: { width, height } });
+                await h.page.waitForFunction(() => (document.getElementById('app-info-display').textContent || '').startsWith('Build:'), { polling: 100 });
+                // 版の表示は押せない（pointer-events: none）ので当てても素通りする。描く順を当てで見るため、この試験の間だけ当たるようにする
+                await h.page.evaluate(() => { document.getElementById('app-info-display').style.pointerEvents = 'auto'; });
+                expect(await h.page.evaluate(() => ['app-info-display', 'scroll-top-btn'].map((id) => {
+                    const el = document.getElementById(id);
+                    const r = el.getBoundingClientRect();
+                    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                    return [id, hit === el || el.contains(hit) ? 'その要素' : (hit ? (hit.id || hit.className || hit.tagName) : 'null')];
+                }))).toEqual([['app-info-display', 'その要素'], ['scroll-top-btn', 'その要素']]);
+                const ids = await h.page.evaluate(() => [...document.querySelectorAll('.overlay')].map(o => o.id));
+                expect(ids).toEqual(expect.arrayContaining(['doc-editor-overlay', 'doc-detail-overlay', 'partner-detail-overlay',
+                    'item-detail-overlay', 'partner-form-overlay', 'item-form-overlay', 'confirm-dialog']));
+                expect(await overlayCornerHits()).toEqual(Object.fromEntries(ids.map(id => [id, []])));
+                // 実際の操作で開いた帳票の編集画面でも同じ
+                await h.openNewDoc('invoice', { name: '重なりの確かめ' });
+                expect(await h.page.evaluate(() => {
+                    const overlay = document.getElementById('doc-editor-overlay');
+                    const r = overlay.querySelector('.overlay-content').getBoundingClientRect();
+                    const c = (id) => { const b = document.getElementById(id).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; };
+                    return [[r.left + 6, r.top + 6], [r.right - 6, r.top + 6], c('app-info-display'), c('scroll-top-btn')]
+                        .map(([x, y]) => overlay.contains(document.elementFromPoint(x, y)));
+                })).toEqual([true, true, true, true]);
+                expect(h.pageErrors).toEqual([]);
+            });
+        }
+    });
 });

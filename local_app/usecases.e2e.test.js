@@ -1324,9 +1324,10 @@ describe('Usecase E2E Test: Pado App', () => {
 
         // エクスポートボタンをJSクリック
         await page.evaluate(() => document.getElementById('btn-export').click());
-        // ダウンロードファイルの生成をポーリングで待つ
+        // ダウンロードファイルの生成をポーリングで待つ。エクスポートは IndexedDB の店を1つずつ読んでから書き出すので、
+        // 全体テストの負荷の中では4秒を超えることがあった（2026-12-08、5.8秒で落ちた）。15秒まで待つ
         let exportFile = null;
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 75; i++) {
             const files = fs.existsSync(downloadPath) ? fs.readdirSync(downloadPath) : [];
             exportFile = files.find(f => f.startsWith('pado_export_') && f.endsWith('.json'));
             if (exportFile) break;
